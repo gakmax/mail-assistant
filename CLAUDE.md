@@ -17,7 +17,7 @@ that break silently if you don't know them.
 ## Commands
 
 ```bash
-python -m unittest discover -s tests -v    # from the repo root; 987 tests, all platforms
+python -m unittest discover -s tests -v    # from the repo root; 1003 tests, all platforms
 ```
 
 ```powershell
@@ -576,7 +576,7 @@ which is what lets the 메일 detail carry the memos written about that mail and
 rather than deleting them: the analysis, the draft and the chat all came *from* the
 mail and go with it, but a memo is the user's own writing and dropping it because they
 dropped the mail is the same edit-eating the draft box is guarded against. The 삭제
-confirmation says so out loud. Subjects come from `Store.mail_subjects()`, one
+confirmation (several mails) says so out loud, and 되돌리기 ties each memo back. Subjects come from `Store.mail_subjects()`, one
 `IN (…)` shared with `rooms()`, so a memo on a deleted mail is simply absent from the
 map instead of a second answer.
 
@@ -1494,6 +1494,32 @@ what reading dates out of a mail needs — and a saved one keeps its row via `mo
 The single `codex_slot()` still guards both engines; the name stayed because twenty
 comments cite it. The tkinter fallback cannot choose the engine (FIELDS' `model` is
 Codex's); it says which one runs.
+
+**A deletion or a move answers with 되돌리기, not with a dialog in front of it.**
+Every `delete_*`/`drop_room`/`delete` in `Store` returns what it removed — `keep_rows()`,
+every column **and the rowid** — and `Store.restore()` puts it back. The rowid is the point:
+every list ends `ORDER BY …, rowid`, so a row restored under a new one reappears somewhere it
+never was. Three things hold restore up. sqlite hands the highest rowid out again, and the
+worker collects while the toast is up, so a rowid taken meanwhile costs the row its place,
+never the row (an INTEGER PRIMARY KEY gives up its `id` too, since that *is* the rowid). A row
+already back — identical at its rowid — is skipped, so a second restore is a no-op. And only
+`UNDO_TABLES` can be written back: `seen` especially, which a delete deliberately keeps. A mail
+delete also keeps which memo was about it (`links`), and restore re-ties only a memo that is
+still free-standing. A move keeps the value it overwrote (`handled_of()`, `todo_state_of()`, or
+what the screen already held) and its undo writes it back.
+
+The toast cannot carry a Python callable — `ui.notify` sends JSON — so `toast(..., undo=fn)`
+puts `fn` in the process-wide `UNDO` book under a random key and draws Quasar's Notify itself
+(`undo_script()`, every value through `json.dumps`), whose button emits `UNDO_EVENT` with the
+key. `shell()` listens **once per page, on the layout**: no refresh deletes that, so the
+'되돌렸어요' toast after the work still has its client. `take()` pops, so a double click
+restores once, and the book outlives the button by `UNDO_GRACE`. Call `toast(undo=…)`
+**before** `refresh()`, for the reason every `ui.notify` here is. The 일정 화면 rebuilds by
+navigation, which would take a toast with it a third of a second later: `carry_undo()` puts it
+in `app.storage.user` and `shell()` redraws it on the page that loads, from a once-timer
+because `run_javascript` needs a connected client. Several mails still ask first — a ticked
+list is easy to get wrong by a row, and a number in a toast is not where anyone checks which.
+Checkboxes get no undo: pressing them again is the undo.
 
 **Logging in is a process the screen watches, not a terminal it opens.** `login.Login`
 is one per process (built in `build()`, like the meter) and runs the CLI's own login —

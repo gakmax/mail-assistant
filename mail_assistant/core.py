@@ -46,6 +46,20 @@ WAITING = '답장 대기'
 # 사람이 보지 않게 되는 숫자다(분석 실패 카드가 0일 때 아예 없는 것과 같은 계산).
 WAIT_DAYS = 2
 LOG_SCHEMA = 'CREATE TABLE IF NOT EXISTS log (at TEXT NOT NULL, text TEXT NOT NULL)'
+# The tables a 되돌리기 may write back into, and the name the rowid travels under —
+# one no table here has a column called.
+UNDO_TABLES = frozenset({'mail', 'chat', 'chat_room', 'todo', 'note', 'event', 'contact',
+                         'money'})
+ROWID = '__rowid__'
+
+
+def merge_kept(*parts):
+    """One undo out of several keep_rows() answers, so a mail and its chat come back together."""
+    merged = {'rows': [], 'links': []}
+    for part in parts:
+        merged['rows'] += (part or {}).get('rows') or []
+        merged['links'] += (part or {}).get('links') or []
+    return merged
 LOG_TRIM_EVERY = 50
 LIST_LIMIT = 50
 # Kept here rather than imported from dashboard, which imports this module. A test
@@ -809,13 +823,20 @@ class Store:
         return self.db.execute('SELECT id, text, state, due, note, mail_id, created FROM todo '
                                'WHERE account=? ORDER BY id', (account,)).fetchall()
 
+    def todo_state_of(self, ident):
+        """What a move is about to overwrite, so 되돌리기 can put it back."""
+        row = self.db.execute('SELECT state FROM todo WHERE id=?', (ident,)).fetchone()
+        return row['state'] if row else ''
+
     def set_todo_state(self, ident, state):
         with self.db:
             self.db.execute('UPDATE todo SET state=? WHERE id=?', (state, ident))
 
     def delete_todo(self, ident):
+        kept = self.keep_rows('todo', 'id=?', (ident,))
         with self.db:
             self.db.execute('DELETE FROM todo WHERE id=?', (ident,))
+        return kept
 
     # 메모. What is neither a mail, a dated event nor a task: a phone number, where a
     # template lives, a line caught in a meeting. `mail_id` is the same key chat uses —
@@ -881,8 +902,10 @@ class Store:
                             (1 if pinned else 0, ident))
 
     def delete_note(self, ident):
+        kept = self.keep_rows('note', 'id=?', (ident,))
         with self.db:
             self.db.execute('DELETE FROM note WHERE id=?', (ident,))
+        return kept
 
     def delete_empty_notes(self, account, keep=None):
         """Sweep memos nothing was ever written in.
@@ -935,8 +958,10 @@ class Store:
             self.db.execute('UPDATE event SET handled=? WHERE id=?', (state, ident))
 
     def delete_event(self, ident):
+        kept = self.keep_rows('event', 'id=?', (ident,))
         with self.db:
             self.db.execute('DELETE FROM event WHERE id=?', (ident,))
+        return kept
 
     # 거래처. senders() 가 세는 것은 메일이고, 이쪽은 사람이 적어 둔 것이다 — 화면은
     # 주소로 둘을 겹쳐 그린다. 숫자는 언제나 집계에서 오고, 이름은 여기 있으면 여기서 온다.
@@ -963,8 +988,10 @@ class Store:
     def delete_contact(self, ident):
         """메일은 건드리지 않는다 — 거래처 카드를 지워도 그 주소로 온 메일과 그 숫자는
         그대로 서 있고, 사라지는 것은 사람이 붙여 둔 이름과 메모뿐이다."""
+        kept = self.keep_rows('contact', 'id=?', (ident,))
         with self.db:
             self.db.execute('DELETE FROM contact WHERE id=?', (ident,))
+        return kept
 
     # 손으로 적은 금액. 값은 문자열 그대로 둔다 — money_value() 가 숫자로 읽는 일을
     # 맡고 있고, 여기서 먼저 int() 로 바꾸면 '못 읽었다'와 '0원'이 같은 값이 된다.
@@ -989,8 +1016,10 @@ class Store:
                             (amount, currency, kind, label, ident))
 
     def delete_money(self, ident):
+        kept = self.keep_rows('money', 'id=?', (ident,))
         with self.db:
             self.db.execute('DELETE FROM money WHERE id=?', (ident,))
+        return kept
 
     def unedited_drafts(self, account):
         """Analysed, unhandled, not edited by a person. overview.review_queue() then
@@ -1045,10 +1074,12 @@ class Store:
         """A free room and its turns. A mail's thread goes with the mail, not through here."""
         if not str(ident).startswith(ROOM_MARK):
             return False
+        kept = merge_kept(self.keep_rows('chat', 'account=? AND mail_id=?', (account, ident)),
+                          self.keep_rows('chat_room', 'id=? AND account=?', (ident, account)))
         with self.db:
             self.db.execute('DELETE FROM chat WHERE account=? AND mail_id=?', (account, ident))
             self.db.execute('DELETE FROM chat_room WHERE id=? AND account=?', (ident, account))
-        return True
+        return kept
 
     def rooms(self, account):
         """Every 상담 thread that exists, newest activity first.
@@ -1152,10 +1183,79 @@ class Store:
         database is not what Excel reads. Memos are cut loose rather than dropped —
         see detach_notes().
         """
+        ids = [ident for ident in dict.fromkeys(ids) if ident]
+        kept = {'rows': [], 'links': []}
+        if ids:
+            marks = ','.join('?' * len(ids))
+            kept = merge_kept(self.keep_rows('mail', f'id IN ({marks})', ids),
+                              self.keep_rows('chat', f'mail_id IN ({marks})', ids))
+            # Which memo was written about which mail: detach_notes() cuts them loose,
+            # and 되돌리기 has to tie each one back to the mail it came off.
+            kept['links'] = [(row['id'], row['mail_id']) for row in self.db.execute(
+                f'SELECT id, mail_id FROM note WHERE mail_id IN ({marks})', ids)]
         self.detach_notes(ids)
         with self.db:
             self.db.executemany('DELETE FROM mail WHERE id=?', ((i,) for i in ids))
             self.db.executemany('DELETE FROM chat WHERE mail_id=?', ((i,) for i in ids))
+        return kept
+
+    # 되돌리기 ------------------------------------------------------------
+    # A deletion keeps what it removed — every column, rowid included — and restore()
+    # puts it back. The rowid is the point: every list here ends `ORDER BY …, rowid`,
+    # so a row that came back under a new one would reappear somewhere it never was.
+
+    def keep_rows(self, table, where, params):
+        """{'rows': [(table, [row dict])], 'links': []} for what `where` is about to lose."""
+        if table not in UNDO_TABLES:
+            raise ValueError(f'되돌릴 수 없는 표입니다: {table}')
+        rows = [dict(row) for row in self.db.execute(
+            f'SELECT rowid AS {ROWID}, * FROM {table} WHERE {where}', tuple(params))]
+        return {'rows': [(table, rows)] if rows else [], 'links': []}
+
+    def restore(self, kept):
+        """Put back what a delete returned. How many rows came back.
+
+        A row whose key is already there again is left alone — it was never really
+        gone, or it came back by another road. A rowid somebody else has taken since
+        (sqlite hands the highest one out again, and the worker collects while the
+        toast is up) is given up rather than the row: arriving one place out of order
+        beats not arriving at all.
+        """
+        kept = kept or {}
+        count = 0
+        with self.db:
+            for table, rows in kept.get('rows') or ():
+                if table not in UNDO_TABLES:
+                    continue
+                for row in rows:
+                    values = dict(row)
+                    rowid = values.pop(ROWID, None)
+                    there = None if rowid is None else self.db.execute(
+                        f'SELECT * FROM {table} WHERE rowid=?', (rowid,)).fetchone()
+                    if there is not None and dict(there) == values:
+                        continue                # already back: a second restore is a no-op
+                    taken = rowid is None or there is not None
+                    if taken and 'id' in values and isinstance(values['id'], int):
+                        values.pop('id')        # an INTEGER PRIMARY KEY is the rowid
+                    columns = ([] if taken else ['rowid']) + list(values)
+                    cells = ([] if taken else [rowid]) + list(values.values())
+                    cursor = self.db.execute(
+                        f'INSERT OR IGNORE INTO {table}({",".join(columns)}) '
+                        f'VALUES ({",".join("?" * len(cells))})', cells)
+                    count += cursor.rowcount
+            self.db.executemany('UPDATE note SET mail_id=? WHERE id=? AND mail_id=?',
+                                ((mail_id, ident, '') for ident, mail_id
+                                 in kept.get('links') or ()))
+        return count
+
+    def handled_of(self, ids):
+        """{id: handled} — what a 처리 상태 change is about to overwrite."""
+        wanted = [ident for ident in dict.fromkeys(ids) if ident]
+        if not wanted:
+            return {}
+        marks = ','.join('?' * len(wanted))
+        return {row['id']: row['handled'] for row in self.db.execute(
+            f'SELECT id, handled FROM mail WHERE id IN ({marks})', wanted)}
 
     def set_handled(self, ident, state):
         with self.db:

@@ -284,6 +284,17 @@ TREND_TONES = {'collected': css_color(TDS_BLUE_300), 'analyzed': css_color(LINK)
 TREND_WASH = (0.16, 0.06, 0.03)
 # The kanban's three columns. '' and 처리 already existed; 진행 is the new middle one.
 COLUMNS = (('', '대기'), (PROGRESS, '진행'), (HANDLED, '완료'))
+
+
+def moved_to(state):
+    """'진행으로' — the lane's name with the particle it takes. 대기로 but 진행으로."""
+    name = dict(COLUMNS).get(state, '')
+    if not name:
+        return ''
+    last = ord(name[-1]) - 0xAC00
+    # A final consonant other than ㄹ takes 으로; a vowel or ㄹ takes 로.
+    batchim = last % 28 if 0 <= last < 11172 else 0
+    return name + ('으로' if batchim and batchim != 8 else '로')
 # Tag colours for the 상태 column. 'N회 실패' carries its count and is matched separately,
 # in red — the 분석 실패 card is already red, and amber now belongs to 분석 중, which is
 # the one state in this column that is happening right now.
@@ -3234,18 +3245,105 @@ def window_size(screen=None, margin=WINDOW_MARGIN):
 TOAST_MARKS = {'done': 'check_circle', 'fail': 'error_outline', 'wait': 'hourglass_top'}
 
 
-def toast(message, mark='', **extra):
+# ── 되돌리기 ─────────────────────────────────────────────────────────────
+# A deletion or a move answers with a toast that can take it back, instead of a dialog
+# that asks first. How long the button lives, and how much longer the server keeps the
+# way back — a click that left the browser at 9.9s must not arrive to nothing.
+UNDO_SECONDS = 10
+UNDO_GRACE = 5
+UNDO_EVENT = 'ma-undo'
+
+
+class UndoBook:
+    """The ways back, by key, for the whole process. Pure, so the expiry is a test.
+
+    The toast is drawn in the browser and the undo is a Python callable, and nicegui's
+    notify cannot carry one to the other. So the toast carries a key: its button emits
+    UNDO_EVENT with it, shell() listens once per page, and take() hands back what the key
+    stood for — once, because a double click must not restore a row twice.
+    """
+
+    def __init__(self, seconds=UNDO_SECONDS + UNDO_GRACE, clock=None):
+        self.seconds = seconds
+        self.clock = clock or time.monotonic
+        self.items = {}
+        self.lock = threading.Lock()
+
+    def keep(self, work, reload=False):
+        """Remember `work` and return its key. `reload`: the page is rebuilt after it."""
+        import secrets
+        key = secrets.token_hex(8)
+        moment = self.clock()
+        with self.lock:
+            for old in [k for k, (_, _, until) in self.items.items() if until <= moment]:
+                del self.items[old]
+            self.items[key] = (work, reload, moment + self.seconds)
+        return key
+
+    def take(self, key):
+        """(work, reload), or None when the key is unknown, spent or too old."""
+        with self.lock:
+            found = self.items.pop(str(key or ''), None)
+        if found is None or found[2] <= self.clock():
+            return None
+        return found[0], found[1]
+
+
+UNDO = UndoBook()
+
+
+def undo_script(message, mark, key, seconds=UNDO_SECONDS):
+    """The JavaScript that draws a 되돌리기 toast. Pure: every value goes through json.
+
+    Quasar's own Notify, called directly, because an action's handler is a function and
+    ui.notify only sends JSON. The surface is the same .ma-toast every other toast wears.
+    """
+    icon = TOAST_MARKS.get(mark, '')
+    options = {'message': str(message), 'timeout': int(seconds * 1000), 'position': 'bottom',
+               'group': False,
+               'classes': f'ma-toast ma-toast--{mark}' if icon else 'ma-toast'}
+    if icon:
+        options['icon'] = icon
+    return ('Quasar.Notify.create(Object.assign(' + json.dumps(options, ensure_ascii=False)
+            + ', {actions: [{label: ' + json.dumps('되돌리기', ensure_ascii=False)
+            + ', noCaps: true, handler: () => emitEvent(' + json.dumps(UNDO_EVENT) + ', '
+            + json.dumps(key) + ')}]}))')
+
+
+def toast(message, mark='', undo=None, reload=False, **extra):
     """토스트 한 줄. mark 없이 부르면 지금까지와 똑같은 회색 한 줄이다.
 
     say()가 아닌 이유는 update_panel 안에 제 이름의 say(text)가 이미 있기 때문이다 —
     그 안에서 toast를 부르려다 지역 say를 부르면 토스트 대신 카드 밑의 라벨이 바뀐다.
     note_tally()가 note_counts()가 아닌 것과 같은 이유다.
+
+    `undo` 가 있으면 그 토스트는 되돌리기 단추를 단다 — 지우고 옮기는 일의 확인 창
+    대신이다. 부르는 쪽은 refresh() 보다 *먼저* 불러야 한다: ui.notify 와 마찬가지로
+    지금 클라이언트를 찾아야 하고, refresh 가 지운 자리에서는 찾지 못한다.
     """
     from nicegui import ui
+    if undo is not None:
+        ui.run_javascript(undo_script(message, mark, UNDO.keep(undo, reload)))
+        return
     icon = TOAST_MARKS.get(mark, '')
     if icon:
         extra.setdefault('icon', icon)
     ui.notify(message, classes=f'ma-toast ma-toast--{mark}' if icon else 'ma-toast', **extra)
+
+
+CARRIED = 'undo_toast'
+
+
+def carry_undo(message, work, mark='done'):
+    """A 되돌리기 toast for a page that is about to reload itself.
+
+    The 일정 화면 rebuilds by navigation (its grid is baked into the page), and a toast
+    drawn before that navigation is gone a third of a second later. So the toast goes
+    into the browser's own storage instead, and shell() draws it on the page that loads.
+    """
+    from nicegui import app
+    app.storage.user[CARRIED] = {'key': UNDO.keep(work, reload=True),
+                                 'message': str(message), 'mark': mark}
 
 
 def section(title, *, top=True):
@@ -4223,10 +4321,10 @@ def manual_panel(directory, account, token, on_change):
         """The row folds before the panel is rebuilt. on_change() here is a page
         reload — see the docstring — so the fold is the only thing that says which
         row went, and it has to finish before the reload takes the list with it."""
-        store(directory).delete_event(ident)
+        kept = store(directory).delete_event(ident)
         row.classes(add='ma-out')
+        carry_undo('일정을 지웠어요', lambda: store(directory).restore(kept))
         ui.timer(LEAVE_SECONDS, on_change, once=True)
-        toast('일정을 지웠어요', mark='done')
 
     with card() as box:
         with box, ui.element('div').classes('ma-head'):
@@ -4546,6 +4644,38 @@ def shell(current, token, chrome=None, watch=None, usage=None):
         ui.add_head_html(RAIL_BOOT)
         latest = chrome() if chrome is not None else {}
         marks = {}
+
+        def undone(event):
+            """The 되돌리기 button. On the page layout, which no refresh ever deletes, so a
+            toast after the work still has its client."""
+            args = event.args
+            key = args[0] if isinstance(args, (list, tuple)) and args else args
+            found = UNDO.take(key)
+            if found is None:
+                toast('되돌릴 수 있는 시간이 지났어요', mark='fail')
+                return
+            work, reload = found
+            try:
+                work()
+            except Exception as exc:
+                toast(f'되돌리지 못했어요 · {type(exc).__name__}: {exc}', mark='fail')
+                return
+            if reload:
+                ui.navigate.reload()
+                return
+            toast('되돌렸어요', mark='done')
+
+        ui.on(UNDO_EVENT, undone)
+        try:
+            from nicegui import app
+            carried = app.storage.user.pop(CARRIED, None)
+        except Exception:
+            carried = None          # no user storage on this page (the refusal, a test)
+        if isinstance(carried, dict) and carried.get('key') in UNDO.items:
+            # A timer, not a call: run_javascript needs the client this page has not
+            # connected yet. The once-timer runs after it has.
+            ui.timer(0.2, lambda c=carried: ui.run_javascript(
+                undo_script(c['message'], c.get('mark', 'done'), c['key'])), once=True)
 
         def paint(state, line, quota, trouble):
             """Everything about the chips and the pill that is not their text. Bound
@@ -5897,10 +6027,17 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                 toast('고른 메일이 없어요', mark='fail')
                 return
             wanted['ids'] = list(ids)
-            warn.set_text(f'메일 {len(ids)}건을 지웁니다. 분석 결과와 답변 초안, 이 메일에 대한 '
-                          '상담 기록도 함께 사라지며 되돌릴 수 없어요. 직접 쓴 메모는 '
-                          '지워지지 않고 메모 화면에 남아요. 이미 엑셀에 반영된 행은 '
-                          '그대로 남고, 서버에서 같은 메일을 다시 가져오지도 않아요.')
+            # One mail goes at once and the toast can bring it back. Several still ask
+            # first: a ticked list is easy to get wrong by one row, and a toast with a
+            # number in it is not where anybody checks which rows those were.
+            if len(ids) == 1:
+                erase()
+                return
+            warn.set_text(f'메일 {len(ids)}건을 지워요. 분석 결과와 답변 초안, 이 메일에 대한 '
+                          '상담 기록도 함께 지워지고, 지운 뒤 잠시 동안은 되돌릴 수 있어요. '
+                          '직접 쓴 메모는 지워지지 않고 메모 화면에 남아요. 이미 엑셀에 '
+                          '반영된 행은 그대로 남고, 서버에서 같은 메일을 다시 가져오지도 '
+                          '않아요.')
             confirm.open()
 
         def erase():
@@ -5908,13 +6045,19 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             confirm.close()
             if not ids:
                 return
-            store(directory).delete(ids)
+            kept = store(directory).delete(ids)
             bump()
             if state['selected'] in ids:
                 remember(selected=None)
                 detail.close()
+
+            def back():
+                store(directory).restore(kept)
+                bump()
+                rows.refresh()
+
+            toast(f'{len(ids)}건을 지웠어요', mark='done', undo=back)
             rows.refresh()
-            toast(f'{len(ids)}건을 지웠어요', mark='done')
 
         def fetch_once():
             """One POP3 round, right now, on whichever thread io_bound gave us.
@@ -6046,11 +6189,20 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     if not ids:
                         toast('고른 메일이 없어요', mark='fail')
                         return
+                    before = store(directory).handled_of(ids)
                     store(directory).set_handled_many(ids, value)
                     bump()
                     table.selected.clear()
+
+                    def back():
+                        for ident, was in before.items():
+                            store(directory).set_handled(ident, was)
+                        bump()
+                        rows.refresh()
+
+                    toast(f"{len(ids)}건을 {'처리 완료' if value else '미처리'}로 바꿨어요",
+                          mark='done', undo=back)
                     rows.refresh()
-                    toast(f"{len(ids)}건을 {'처리 완료' if value else '미처리'}로 바꿨어요", mark='done')
 
                 def again():
                     ids = picked()
@@ -6746,11 +6898,24 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
         account = account_of(config)
 
         def apply_move(kind, key, state):
+            opened = store(directory)
             if kind == 'mail':
-                store(directory).set_handled(key, state)
+                was = opened.handled_of([key]).get(key, '')
+                opened.set_handled(key, state)
             else:
-                store(directory).set_todo_state(int(key), state)
+                was = opened.todo_state_of(int(key))
+                opened.set_todo_state(int(key), state)
             bump()
+
+            def back():
+                if kind == 'mail':
+                    store(directory).set_handled(key, was)
+                else:
+                    store(directory).set_todo_state(int(key), was)
+                bump()
+                lanes.refresh()
+
+            toast(f'{moved_to(state)} 옮겼어요', mark='done', undo=back)
             lanes.refresh()
 
         def move(card_row, state):
@@ -6769,15 +6934,28 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             mark the mail 완료 — which is a different sentence. Sweeping hides the card
             and leaves the mail exactly as it was; 메일 화면 puts it back.
             """
+            key = card_row['key']
             if card_row['kind'] == 'mail':
-                store(directory).set_todo_hidden(card_row['key'], True)
-                said = '할 일 판에서 치웠어요. 메일은 그대로 있고, 메일 화면에서 다시 올릴 수 있어요.'
+                store(directory).set_todo_hidden(key, True)
+                said = '할 일 판에서 치웠어요. 메일은 그대로 있어요.'
+
+                def undo():
+                    store(directory).set_todo_hidden(key, False)
             else:
-                store(directory).delete_todo(card_row['key'])
+                kept = store(directory).delete_todo(key)
                 said = '할 일을 지웠어요.'
+
+                def undo():
+                    store(directory).restore(kept)
             bump()
+
+            def back():
+                undo()
+                bump()
+                lanes.refresh()
+
+            toast(said, mark='done', undo=back)
             lanes.refresh()
-            toast(said, mark='done')
 
         def add():
             """A sheet, not two boxes on the board.
@@ -6963,10 +7141,20 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                 toast('초안을 복사했어요', mark='done')
 
             def done():
-                store(directory).set_handled(view['id'], HANDLED)
+                ident = view['id']
+                was = store(directory).handled_of([ident]).get(ident, '')
+                store(directory).set_handled(ident, HANDLED)
                 bump()
                 chosen['id'] = None
                 made['open'] = False
+
+                def back():
+                    store(directory).set_handled(ident, was)
+                    bump()
+                    chosen['id'] = ident
+                    queue.refresh()
+
+                toast('완료로 표시했어요', mark='done', undo=back)
                 queue.refresh()
 
             def remade():
@@ -7115,14 +7303,27 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             """
             store(directory).set_note_pinned(ident, pinned)
             bump()
+
+            def back():
+                store(directory).set_note_pinned(ident, not pinned)
+                bump()
+                rebuild()
+
+            toast('메모를 고정했어요' if pinned else '고정을 풀었어요', mark='done', undo=back)
             rebuild()
 
         def drop(ident):
-            store(directory).delete_note(ident)
+            kept = store(directory).delete_note(ident)
             bump()
+
+            def back():
+                store(directory).restore(kept)
+                bump()
+                rebuild()
+
             # Before the rebuild, never after: refresh() deletes the slot this handler
             # is running in, and ui.notify then has no client to resolve.
-            toast('메모를 지웠어요', mark='done')
+            toast('메모를 지웠어요', mark='done', undo=back)
             rebuild()
 
         for view in views:
@@ -7256,6 +7457,13 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                         return
                     store(directory).order_notes(order)
                     bump()
+
+                    def back(was=ids):
+                        store(directory).order_notes(was)
+                        bump()
+                        rebuild()
+
+                    toast('메모 순서를 바꿨어요', mark='done', undo=back)
                     rebuild()
                     return
             with ui.element('div').style('display:flex;gap:8px;align-items:center;'
@@ -7508,24 +7716,23 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             naming.open()
 
         def remove(key):
-            def go():
-                store(directory).drop_room(account, key)
-                asking.close()
-                state['room'] = ''
+            """At once, with 되돌리기 in the toast rather than a dialog in front of it."""
+            kept = store(directory).drop_room(account, key)
+            if not kept:
+                return
+            state['room'] = ''
+
+            def back():
+                store(directory).restore(kept)
+                state['room'] = key
                 thread.refresh()
                 rooms.refresh()
                 head.refresh()
-                toast('대화를 지웠어요', mark='done')
-            asking = ui.dialog()
-            with asking, card('대화 삭제', 'delete_outline'):
-                ui.label('이 대화와 주고받은 내용을 모두 지워요. 되돌릴 수 없어요.') \
-                    .classes('ma-lede')
-                with ui.element('div').classes('ma-foot'):
-                    ui.space()
-                    ui.button('취소', on_click=asking.close).props('flat dense no-caps')
-                    ui.button('삭제', on_click=go) \
-                        .props('unelevated dense no-caps color=negative')
-            asking.open()
+
+            toast('대화를 지웠어요', mark='done', undo=back)
+            thread.refresh()
+            rooms.refresh()
+            head.refresh()
 
         @ui.refreshable
         def rooms():
@@ -7986,11 +8193,17 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
 
         def forget(row, slot):
             """적어 둔 것만 지운다. 그 주소로 온 메일도, 카드의 숫자도 그대로 선다."""
-            store(directory).delete_contact(row['contact'])
+            kept = store(directory).delete_contact(row['contact'])
             bump()
             slot.classes(add='ma-out')
+
+            def back():
+                store(directory).restore(kept)
+                bump()
+                body.refresh()
+
+            toast('적어 둔 이름과 메모를 지웠어요. 메일은 그대로 있어요', mark='done', undo=back)
             ui.timer(LEAVE_SECONDS, body.refresh, once=True)
-            toast('적어 둔 이름과 메모를 지웠어요. 메일은 그대로 있어요', mark='done')
 
         with page_shell('/senders'):
             with ui.element('div').classes('ma-head').style('margin-bottom:12px'):
