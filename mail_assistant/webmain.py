@@ -80,7 +80,9 @@ def main(argv=()):
                 'codex_environment': helpers.codex_environment,
                 'codex_usage': helpers.codex_usage,
                 'model_usage': helpers.model_usage, 'usage_mark': helpers.usage_mark,
-                'login_command': helpers.login_command}
+                'login_command': helpers.login_command,
+                'engine_status': helpers.engine_status, 'login_process': helpers.login_process,
+                'open_url': helpers.open_url, 'login_trouble': helpers.login_trouble}
     can_start, handle = claim_worker()
     if not can_start:
         print('메일 도우미 창이 이미 실행 중이에요. 화면은 열지만 여기서 수집을 시작할 수는 '

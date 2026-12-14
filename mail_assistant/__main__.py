@@ -76,14 +76,17 @@ def helper_services():
     """The calls the screens make into Windows. Kept next to webmain's copy on purpose:
     each entry point says out loud what it hands the screens."""
     from .services import (check_connection, codex_command, codex_environment, codex_usage,
-                           delete_password, draft, login_command, login_state, model_usage,
+                           delete_password, draft, engine_status, login_command,
+                           login_process, login_state, login_trouble, model_usage, open_url,
                            read_password, save_password, usage_mark)
     return {'draft': draft, 'login_state': login_state, 'check_connection': check_connection,
             'read_password': read_password, 'save_password': save_password,
             'delete_password': delete_password, 'codex_command': codex_command,
             'codex_environment': codex_environment, 'codex_usage': codex_usage,
             'model_usage': model_usage, 'usage_mark': usage_mark,
-            'login_command': login_command}
+            'login_command': login_command, 'engine_status': engine_status,
+            'login_process': login_process, 'open_url': open_url,
+            'login_trouble': login_trouble}
 
 
 def open_native(directory, config, config_path, hub, updater, autostart, complaint):

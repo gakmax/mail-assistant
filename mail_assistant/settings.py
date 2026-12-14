@@ -6,10 +6,12 @@ import os
 from pathlib import Path, PureWindowsPath
 
 DEFAULTS = {'host': 'pop3s.hiworks.com', 'port': 995, 'interval': 180, 'email': '', 'model': '',
-            # 분석 엔진. 비어 있으면 Codex — 이 키가 생기기 전에 설치된 PC는 하던 대로 돈다.
+            # 분석 엔진. 비어 있으면 '아직 고르지 않음'이고 그동안은 Codex 로 돈다 — 이 키가
+            # 생기기 전에 설치된 PC는 하던 대로 돈다. 비어 있다는 것을 구별할 수 있어야
+            # login.auto_engine() 이 로그인된 쪽 하나를 대신 골라 줄 수 있다.
             # 모델은 엔진마다 따로 산다: Codex 슬러그는 Claude Code 에서 뜻이 없고, 엔진을
             # 바꿨다 돌아왔을 때 고른 모델이 사라져 있으면 안 된다.
-            'engine': 'codex', 'claude_model': '',
+            'engine': '', 'claude_model': '',
             # 창 밖 알림. FIELDS에 없는 것은 글자를 입력하는 칸이 아니기 때문이고,
             # normalize()가 values에 있는 키를 그대로 통과시키므로 저장은 같이 된다.
             'notify': '1',

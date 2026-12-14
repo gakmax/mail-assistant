@@ -56,7 +56,8 @@ class EngineSettingTests(unittest.TestCase):
                 self.assertEqual(engine_of(config), CODEX)
         self.assertEqual(engine_of({'engine': 'Claude'}), CLAUDE)
         self.assertEqual(engine_name({'engine': 'claude'}), 'Claude Code')
-        self.assertEqual(DEFAULTS['engine'], CODEX)
+        self.assertEqual(engine_of(DEFAULTS), CODEX)
+        self.assertEqual(DEFAULTS['engine'], '')    # unmade, so auto_engine may make it
 
     def test_each_engine_keeps_its_own_model(self):
         self.assertEqual((model_key(CODEX), model_key(CLAUDE)), ('model', 'claude_model'))
@@ -202,7 +203,7 @@ class DispatchTests(ForgetsLimits):
                  patch('mail_assistant.services.subprocess.run', return_value=answer(text)):
                 state, detail = services.login_state(claude)
                 self.assertEqual(state, '로그인 필요')
-                self.assertIn('claude auth login', detail)
+                self.assertIn('AI 엔진 카드에서 로그인', detail)
 
     def test_the_login_button_opens_the_chosen_clis_own_login(self):
         with patch('mail_assistant.services.claude_command', return_value=['claude']), \

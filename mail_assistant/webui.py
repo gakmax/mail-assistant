@@ -42,6 +42,9 @@ from .style import (CALM, LINK, NEUTRAL, SOON, TDS_BLUE_50, TDS_BLUE_300, TDS_BL
                     TDS_GREEN_500, TDS_GREY_50,
                     TDS_GREY_100, TDS_GREY_150, TDS_GREY_200, TDS_GREY_700, TDS_GREY_900,
                     URGENT, css_color)
+# WAITING renamed: core.WAITING is 답장 대기, and the later import would win silently.
+from .login import (INSTALL, MISSING, NEEDS_LOGIN, READY, WAITING as LOGIN_WAITING, Login,
+                    auto_engine, status_view)
 from .usage import (CALM as USAGE_CALM, CAPACITY_TIP, FULL as USAGE_FULL,
                     WARN as USAGE_WARN, capacity_line, Meter as UsageMeter)
 # The one module here that is not a screen's: update.py is stdlib-only, so the
@@ -4472,6 +4475,37 @@ def usage_chip(view):
             'shown': bool(view.get('known') and view.get('text'))}
 
 
+def trouble_chip(message):
+    """'AI 로그인 필요', or nothing. The worker's own finding, so it is never a guess.
+
+    It sits in the band beside the 사용량 chip because that is where a reader looks when
+    analysis has stopped, and it is a link to the card that fixes it: a sentence that
+    only says something is wrong, with no way to the place it is put right, is the
+    terminal window this replaced.
+    """
+    text = str(message or '').strip()
+    return {'text': 'AI 로그인 필요' if text else '', 'tip': text, 'shown': bool(text)}
+
+
+# One icon per connection state; colour is only for the two that ask for something.
+CONNECTION_ICONS = {READY: 'check_circle', NEEDS_LOGIN: 'error_outline',
+                    MISSING: 'download', 'unknown': 'help_outline'}
+
+
+def merge_config(path, config, updates):
+    """Write `updates` over what config.json holds, then into the live dict.
+
+    The merge is the invariant every save in this app keeps: the form holds seven
+    fields and the file holds more (webhook, update stamps), so a plain write deletes
+    them. One function now that 저장 and the engine auto-pick both write.
+    """
+    temp = path.with_suffix('.tmp')
+    temp.write_text(json.dumps({**config, **updates}, ensure_ascii=False, indent=2),
+                    encoding='utf-8')
+    temp.replace(path)
+    config.update(updates)
+
+
 def update_pill(offer):
     """'새 버전 0.5.1', or ''. The header only ever says there is one; 실행 says what
     it costs and is where the button lives."""
@@ -4513,9 +4547,10 @@ def shell(current, token, chrome=None, watch=None, usage=None):
         latest = chrome() if chrome is not None else {}
         marks = {}
 
-        def paint(state, line, quota):
+        def paint(state, line, quota, trouble):
             """Everything about the chips and the pill that is not their text. Bound
             late on purpose: the elements below do not exist yet when this is read."""
+            alarm.set_visibility(trouble['shown'])
             dot.style(f"background:{state['tone']}")
             if state['beat']:
                 chip.classes(add='is-live')
@@ -4573,6 +4608,15 @@ def shell(current, token, chrome=None, watch=None, usage=None):
                             .tooltip('뒤로')
                         ui.label(titles.get(current, '')).classes('ma-bar__title')
                         ui.space()
+                        trouble = trouble_chip(latest.get('trouble'))
+                        alarm = ui.link(target=href('/settings', token)).classes('ma-chip') \
+                            .style(f'color:{css_color(URGENT)};text-decoration:none')
+                        with alarm:
+                            ui.element('div').classes('ma-chip__dot') \
+                                .style(f'background:{css_color(URGENT)}')
+                            alarm_word = ui.label(trouble['text'])
+                            alarm_note = ui.tooltip(trouble['tip']) \
+                                .props('anchor="bottom middle" self="top middle"')
                         quota = usage_chip(latest.get('usage'))
                         band = ui.element('div').classes('ma-chip')
                         with band:
@@ -4595,7 +4639,7 @@ def shell(current, token, chrome=None, watch=None, usage=None):
                         with ui.link(target=href('/run', token)).classes('ma-pill') as pill:
                             ui.icon('system_update_alt')
                             offer = ui.label(line)
-                        paint(shown, line, quota)
+                        paint(shown, line, quota, trouble)
                 with ui.element('main').classes('ma-page') as page:
                     yield page
 
@@ -4612,13 +4656,16 @@ def shell(current, token, chrome=None, watch=None, usage=None):
             state = bar_status(data.get('state'))
             found = update_pill(data.get('offer'))
             quota = usage_chip(data.get('usage'))
+            trouble = trouble_chip(data.get('trouble'))
             if (state['text'] != word.text or found != offer.text
-                    or quota['text'] != gauge.text):
+                    or quota['text'] != gauge.text or trouble['tip'] != alarm_note.text):
                 word.set_text(state['text'])
                 offer.set_text(found)
                 gauge.set_text(quota['text'])
                 note.set_text(quota['tip'])
-                paint(state, found, quota)
+                alarm_word.set_text(trouble['text'])
+                alarm_note.set_text(trouble['tip'])
+                paint(state, found, quota, trouble)
 
         async def look():
             """A version found while somebody is working: the pill and one line.
@@ -4921,8 +4968,6 @@ window.mailCalendar = function (events, tries) {
 def build(directory, config, token, hub=None, services=None, config_path=None,
           can_start=True, updater=None):
     """Register the pages. The token gates the data, not the static assets."""
-    import subprocess
-
     from fastapi import Request
     from nicegui import app, run as nicerun, ui
 
@@ -5061,6 +5106,37 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
 
     chrome_cache = {'counts': {}, 'revision': None, 'at': 0.0}
 
+    # One login for the process, for the reason there is one meter: it outlives the page
+    # that started it, and a second 설정 tab must see the same attempt, not start another.
+    login = Login((services or {}).get('login_process'))
+    # The last answer for each engine, shared so 설정 opens with something on it.
+    engines = {}
+
+    def pick_engine():
+        """④ — somebody who never chose an engine gets the one they are logged into.
+
+        On a thread of its own at start: two status reads are two process launches, and
+        the first page should not wait on them. Only an unmade choice is touched, and only
+        when exactly one engine is ready (login.auto_engine says why).
+        """
+        try:
+            found = {engine: services['engine_status'](engine) for engine in ENGINES}
+            engines.update(found)
+            choice = auto_engine(config.get('engine'), found)
+            if choice and config_path is not None:
+                merge_config(config_path, config, {'engine': choice})
+                if hub is not None:
+                    hub.log(f'{ENGINES[choice]}에만 로그인돼 있어서 분석 엔진을 '
+                            f'{ENGINES[choice]}로 정했어요. 설정에서 바꿀 수 있어요.')
+        except Exception:
+            pass                # a guess that could not be made changes nothing
+        finally:
+            if hub is not None:
+                hub.release()
+
+    if services and services.get('engine_status'):
+        threading.Thread(target=pick_engine, name='engine-pick', daemon=True).start()
+
     def note_counts(rows, todos):
         """Feed the sidebar from rows a page has already read.
 
@@ -5090,7 +5166,10 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                 'offer': updater.offer if updater is not None else None,
                 # Already read and shaped: the chip repaints from the meter's last
                 # answer, and the asking is watch_usage()'s own slow beat.
-                'usage': meter.view()}
+                'usage': meter.view(),
+                # A dict lookup, never a process: the worker wrote it when it found out.
+                'trouble': (services['login_trouble'](config)
+                            if services and services.get('login_trouble') else '')}
 
     async def watch_update():
         """The shell's slow beat. None when there is nothing new, which is most beats.
@@ -8098,23 +8177,6 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                 toast(message, mark='done')
             body.refresh()
 
-        def codex_login():
-            name = engine_name(config)
-            if not services:
-                toast(f'이 환경에서는 {name} 로그인을 열 수 없어요', mark='fail')
-                return
-            try:
-                if services.get('login_command'):
-                    command, env = services['login_command'](config)
-                else:
-                    command = services['codex_command']() + ['login']
-                    env = services['codex_environment']()
-                subprocess.Popen(command, env=env,
-                                 creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
-                hub.log(f'{name} 로그인 창을 열었어요. 로그인한 뒤에 상태를 다시 확인해 주세요.')
-            except Exception as exc:
-                toast(f'{name} 로그인을 열지 못했어요 · {exc}', mark='fail')
-
         with page_shell('/run'):
             with card().style('padding:12px 14px;margin-bottom:14px'):
                 with ui.element('div').style('display:flex;gap:6px;flex-wrap:wrap;'
@@ -8127,8 +8189,10 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                         .props('flat dense no-caps text-color=secondary')
                     ui.button('연결 테스트', icon='lan', on_click=test) \
                         .props('flat dense no-caps text-color=secondary')
-                    ui.button(f'{engine_name(config)} 로그인', icon='terminal',
-                              on_click=codex_login) \
+                    # The login lives on 설정 now, beside the state it changes; this is
+                    # the way there, not a second place to start one.
+                    ui.button('AI 연결', icon='link',
+                              on_click=lambda: ui.navigate.to(href('/settings', token))) \
                         .props('flat dense no-caps text-color=secondary')
                     ui.space()
                     ui.button('엑셀 열기', icon='table_view',
@@ -8163,7 +8227,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
         # 진단 used to be a page of its own. It is two buttons and a result list that
         # nobody opens until something is already wrong, and everything it asks about —
         # the account, the password, the Codex login — is set on this page.
-        found = {'steps': [], 'codex': None}
+        found = {'steps': []}
         # Codex's own list, read fresh: the slugs an account may use turn over, and a
         # radio button naming a retired one fails every analysis. Claude's are aliases.
         offer = {}
@@ -8196,12 +8260,8 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             except ValueError as exc:
                 toast(str(exc), mark='fail')
                 return
-            temp = config_path.with_suffix('.tmp')
             # Merge: webhook and the update keys are not on this form and must survive.
-            temp.write_text(json.dumps({**config, **updated}, ensure_ascii=False, indent=2),
-                            encoding='utf-8')
-            temp.replace(config_path)
-            config.update(updated)
+            merge_config(config_path, config, updated)
             hub.log('설정을 저장했어요.')
             toast('설정을 저장했어요', mark='done')
 
@@ -8242,7 +8302,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
 
         @ui.refreshable
         def report_block():
-            if not found['steps'] and not found['codex']:
+            if not found['steps']:
                 empty('위 버튼으로 점검을 눌러 주세요.')
                 return
             for label, ok, detail in found['steps']:
@@ -8252,14 +8312,6 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     ui.label(label).style(f'color:{INK};font-size:13px;font-weight:600;'
                                           'min-width:118px')
                     ui.label(detail).classes('ma-meta__item').style('overflow-wrap:anywhere')
-            if found['codex']:
-                name, state, detail = found['codex']
-                with ui.element('div').classes('ma-row'):
-                    ui.icon('terminal').style(f'color:{MUTED};font-size:17px')
-                    ui.label(name).style(f'color:{INK};font-size:13px;font-weight:600;'
-                                         'min-width:118px')
-                    ui.label(f'{state} — {detail}').classes('ma-meta__item') \
-                        .style('overflow-wrap:anywhere')
 
         async def check_mail():
             if not services:
@@ -8275,16 +8327,145 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             found['steps'] = await nicerun.io_bound(helpers.connection_steps, config, password)
             report_block.refresh()
 
-        async def check_codex():
-            if not services:
-                toast('이 환경에서는 점검할 수 없어요', mark='fail')
+        # ── AI 엔진 연결 ────────────────────────────────────────────────
+        seen = {'revision': login.revision}
+
+        async def recheck(only=None):
+            """Ask both CLIs (or one) where they stand. Refreshes last, says the wait outside."""
+            if not services or not services.get('engine_status'):
                 return
-            # The saved engine, not the toggle: the check answers for what the worker
-            # will actually run, and an unsaved toggle is not that yet.
-            name = engine_name(config)
-            toast(f'{name} 상태를 확인하는 중이에요…', mark='wait')
-            found['codex'] = (name, *await nicerun.io_bound(services['login_state'], config))
-            report_block.refresh()
+            wanted = [only] if only else list(ENGINES)
+            asking.set_text('연결을 확인하는 중이에요…')
+            found_now = await nicerun.io_bound(
+                lambda: {engine: services['engine_status'](engine) for engine in wanted})
+            engines.update(found_now)
+            asking.set_text('')
+            connection.refresh()
+
+        def begin(engine):
+            if not login.start(engine):
+                toast('다른 로그인이 진행 중이에요. 그쪽을 마치거나 취소해 주세요', mark='fail')
+                return
+            toast(f'{ENGINES[engine]} 로그인 창을 여는 중이에요', mark='wait')
+            connection.refresh()
+
+        def cancel_login():
+            if login.cancel():
+                toast('로그인을 취소했어요', mark='done')
+            connection.refresh()
+
+        def send_code(box):
+            if login.send(box.value):
+                box.set_value('')
+                toast('코드를 보냈어요', mark='wait')
+            else:
+                toast('보낼 코드가 없어요', mark='fail')
+
+        def open_page():
+            if not services or not services['open_url'](login.url):
+                toast('브라우저를 열지 못했어요. 주소를 복사해서 열어 주세요', mark='fail')
+
+        async def follow():
+            """The login's own beat. Only a moved revision repaints — the code box lives in
+            the refreshable, and a repaint for nothing would cost what is being typed."""
+            if login.revision == seen['revision']:
+                return
+            seen['revision'] = login.revision
+            view = login.view()
+            if view['state'] in ('done', 'failed'):
+                engine = view['engine']
+                if view['state'] == 'done':
+                    asking.set_text('연결을 확인하는 중이에요…')
+                    engines[engine] = await nicerun.io_bound(services['engine_status'], engine)
+                    asking.set_text('')
+                    ready = engines[engine].get('state') == READY
+                    toast(f'{ENGINES[engine]}에 연결됐어요' if ready else
+                          '로그인은 끝났지만 아직 연결되지 않았어요. 다시 확인해 주세요',
+                          mark='done' if ready else 'fail')
+                else:
+                    toast(view['message'], mark='fail')
+                login.settle()
+                seen['revision'] = login.revision
+            connection.refresh()
+
+        @ui.refreshable
+        def connection():
+            """Both engines, whichever is chosen: what each needs is the choice's evidence."""
+            view = login.view()
+            for engine, name in ENGINES.items():
+                status = engines.get(engine)
+                tone, text = status_view(status) if status else ('unknown', '확인하는 중이에요…')
+                colour = {READY: OK, NEEDS_LOGIN: css_color(URGENT)}.get(tone, MUTED)
+                busy = view['state'] == LOGIN_WAITING and view['engine'] == engine
+                with ui.element('div').classes('ma-row').style('flex-wrap:wrap'):
+                    ui.icon(CONNECTION_ICONS.get(tone, 'help_outline')) \
+                        .style(f'color:{colour};font-size:17px')
+                    ui.label(name).style(f'color:{INK};font-size:13px;font-weight:600;'
+                                         'min-width:96px')
+                    ui.label(text).classes('ma-meta__item') \
+                        .style(f'color:{colour}' if tone == NEEDS_LOGIN else '')
+                    ui.space()
+                    if busy:
+                        ui.button('취소', on_click=cancel_login) \
+                            .props('flat dense no-caps text-color=secondary')
+                    elif status and tone in (NEEDS_LOGIN, 'unknown'):
+                        ui.button('로그인', icon='login', on_click=lambda e=engine: begin(e)) \
+                            .props('outline dense no-caps')
+                    elif tone == READY:
+                        ui.button('다시 로그인', on_click=lambda e=engine: begin(e)) \
+                            .props('flat dense no-caps text-color=secondary')
+                if tone == 'unknown' and status and status.get('detail'):
+                    # Not a login and not a missing CLI: say what came back, because
+                    # the button beside it may well not be the fix.
+                    ui.label(status['detail']).classes('ma-meta__item') \
+                        .style('margin:0 0 8px 27px;overflow-wrap:anywhere')
+                if tone == MISSING:
+                    command = INSTALL[engine]
+                    with ui.element('div').classes('ma-sunken') \
+                            .style('margin:2px 0 8px;padding:8px 10px'):
+                        ui.label('PowerShell에서 이 명령으로 설치한 뒤, 아래 다시 확인을 '
+                                 '눌러 주세요.').classes('ma-meta__item')
+                        with ui.element('div').style('display:flex;gap:6px;'
+                                                     'align-items:center;margin-top:4px'):
+                            ui.label(command).style(f'color:{INK};font-size:12px;'
+                                                    'font-family:monospace;'
+                                                    'overflow-wrap:anywhere')
+                            ui.space()
+                            ui.button(icon='content_copy',
+                                      on_click=lambda c=command: (ui.clipboard.write(c),
+                                                                  toast('명령을 복사했어요',
+                                                                        mark='done'))) \
+                                .props('flat dense round size=sm').tooltip('명령 복사')
+                if busy:
+                    with ui.element('div').classes('ma-sunken') \
+                            .style('margin:2px 0 8px;padding:10px 12px'):
+                        with ui.element('div').style('display:flex;gap:8px;'
+                                                     'align-items:center'):
+                            ui.spinner(size='xs')
+                            ui.label(view['message']).classes('ma-meta__item')
+                        if view['url']:
+                            with ui.element('div').style('display:flex;gap:6px;'
+                                                         'flex-wrap:wrap;margin-top:8px'):
+                                ui.button('브라우저에서 열기', icon='open_in_new',
+                                          on_click=open_page).props('outline dense no-caps')
+                                ui.button('주소 복사', icon='content_copy',
+                                          on_click=lambda u=view['url']: (
+                                              ui.clipboard.write(u),
+                                              toast('주소를 복사했어요', mark='done'))) \
+                                    .props('flat dense no-caps text-color=secondary')
+                            # Most logins finish on their own when the browser hands the
+                            # answer back. When it shows a code instead, it goes here.
+                            hint = ('브라우저가 코드를 보여 줬어요? 여기에 붙여 넣어 주세요.'
+                                    if view['asks'] else
+                                    '브라우저가 코드를 보여 줄 때만 여기에 붙여 넣어 주세요.')
+                            ui.label(hint).classes('ma-meta__item').style('margin-top:8px')
+                            with ui.element('div').style('display:flex;gap:6px;'
+                                                         'margin-top:4px'):
+                                box = ui.input(placeholder='코드').props('dense outlined') \
+                                    .classes('w-full')
+                                box.on('keydown.enter', lambda b=box: send_code(b))
+                                ui.button('보내기', on_click=lambda b=box: send_code(b)) \
+                                    .props('outline dense no-caps')
 
         def choose(value):
             """The dropdown is the whole answer now: whatever it holds is that engine's model."""
@@ -8338,7 +8519,17 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     ui.toggle(dict(ENGINES), value=values['engine'],
                               on_change=lambda event: switch_engine(event.value)) \
                         .props('no-caps dense unelevated toggle-color=primary').classes('ma-seg') \
-                        .style('margin-bottom:12px')
+                        .style('margin-bottom:8px')
+                    connection()
+                    with ui.element('div').style('display:flex;align-items:center;'
+                                                 'margin:2px 0 12px'):
+                        asking = ui.label('').classes('ma-meta__item')
+                        ui.space()
+                        ui.button('다시 확인', icon='refresh', on_click=lambda: recheck()) \
+                            .props('flat dense no-caps text-color=secondary')
+                    # Built with the page, never in a handler that has refreshed.
+                    ui.timer(1.0, follow)
+                    ui.timer(0.3, recheck, once=True)
 
                     @ui.refreshable
                     def picker():
@@ -8428,8 +8619,6 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     with ui.element('div').style('display:flex;gap:6px;flex-wrap:wrap;'
                                                  'margin-bottom:4px'):
                         ui.button('메일 연결 점검', icon='lan', on_click=check_mail) \
-                            .props('outline dense no-caps')
-                        ui.button('AI 엔진 점검', icon='terminal', on_click=check_codex) \
                             .props('outline dense no-caps')
                     report_block()
 

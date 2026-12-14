@@ -17,7 +17,7 @@ from . import __version__
 from .core import NO_SUBJECT, account_key, parse_mail
 from .money import KINDS as MONEY_KINDS, CURRENCY_CODES as MONEY_CURRENCIES
 from .settings import CLAUDE, CODEX, engine_of
-from .usage import claude_payload
+from .usage import claude_payload, plan_text
 
 ERROR_NOT_FOUND = 1168      # winerror from CredRead when the credential is absent
 LAMP_WAIT = 2               # the indicator asks, it does not queue
@@ -29,6 +29,19 @@ CODEX_LOCK = threading.BoundedSemaphore(1)
 
 class CodexBusy(RuntimeError):
     """The slot was taken. Raised rather than queued, so a screen can say so."""
+
+
+class LoginNeeded(RuntimeError):
+    """The chosen engine cannot run until a person does something: log in, or install it.
+
+    Its own class so the worker can say exactly that — the old catch-all said
+    '로그인·사용량 한도·네트워크' for every failure, which is three guesses — and so the
+    header can raise its 로그인 필요 chip. The message is ours and safe to show.
+    """
+
+
+class EngineMissing(LoginNeeded):
+    """The CLI is not installed, or not where this user's PATH can find it."""
 
 
 class Unanalyzable(RuntimeError):
@@ -147,14 +160,14 @@ def claude_command():
                 executable = str(candidate)
                 break
     if not executable:
-        raise RuntimeError('Claude Code가 없어요. 설치 가이드대로 설치한 뒤 다시 실행해 주세요.')
+        raise EngineMissing('Claude Code가 없어요. 설치한 뒤 다시 확인해 주세요.')
     if executable.lower().endswith(('.cmd', '.bat')):
         # Invoke the npm JS entry with node, never interpolate mail into cmd.exe.
         entry = Path(executable).parent / 'node_modules/@anthropic-ai/claude-code/cli.js'
         node = shutil.which('node')
         if not entry.exists() or not node:
-            raise RuntimeError('npm 전역 설치 Claude Code를 찾지 못했어요. '
-                               '가이드대로 Claude Code를 다시 설치해 주세요.')
+            raise EngineMissing('npm 전역 설치 Claude Code를 찾지 못했어요. '
+                                '가이드대로 Claude Code를 다시 설치해 주세요.')
         return [node, str(entry)]
     return [executable]
 
@@ -284,8 +297,8 @@ def claude_status():
     except ValueError:
         status = {}
     if not isinstance(status, dict) or not status.get('loggedIn'):
-        raise RuntimeError('Claude Code에 로그인해 주세요. 터미널에서 claude auth login을 '
-                           '실행하면 돼요.')
+        raise LoginNeeded('Claude Code에 로그인해 주세요. 설정의 AI 엔진 카드에서 '
+                          '로그인을 누르면 돼요.')
     with CLAUDE_SEEN_LOCK:
         CLAUDE_SEEN['plan'] = str(status.get('subscriptionType') or '')
     return status
@@ -495,13 +508,13 @@ def login_state(config=None):
 def codex_command():
     executable = shutil.which('codex')
     if not executable:
-        raise RuntimeError('Codex CLI가 없어요. 설치 가이드대로 설치한 뒤 다시 실행해 주세요.')
+        raise EngineMissing('Codex CLI가 없어요. 설치한 뒤 다시 확인해 주세요.')
     if executable.lower().endswith(('.cmd', '.bat')):
         # Invoke the npm JS entry with node, never interpolate mail into cmd.exe.
         entry = Path(executable).parent / 'node_modules/@openai/codex/bin/codex.js'
         node = shutil.which('node')
         if not entry.exists() or not node:
-            raise RuntimeError('npm 전역 설치 Codex를 찾지 못했어요. 가이드대로 Codex를 다시 설치해 주세요.')
+            raise EngineMissing('npm 전역 설치 Codex를 찾지 못했어요. 가이드대로 Codex를 다시 설치해 주세요.')
         return [node, str(entry)]
     return [executable]
 
@@ -513,19 +526,106 @@ def codex_environment():
     return env
 
 
+def codex_status():
+    """`codex login status`. Raises LoginNeeded with the sentence a user acts on."""
+    result = subprocess.run(codex_command() + ['login', 'status'], capture_output=True,
+                            text=True, encoding='utf-8', errors='replace', timeout=30,
+                            env=codex_environment(),
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    said = (result.stdout + result.stderr).lower()
+    if not result.returncode and 'chatgpt' in said:
+        return
+    # Only a CLI that talked about logging in is asking for a login. One that crashed
+    # on start — a broken install, a node too old for it — would send the reader to a
+    # login that cannot help, which is the wrong-cause sentence this replaces.
+    if 'logged in' in said or 'not logged' in said or 'api key' in said or 'login' in said:
+        raise LoginNeeded('Codex에 ChatGPT 계정으로 로그인해 주세요. 설정의 AI 엔진 카드에서 '
+                          '로그인을 누르면 돼요.')
+    raise RuntimeError('Codex CLI가 제대로 실행되지 않았어요. Codex를 다시 설치해 주세요.')
+
+
 def check_login(timeout=None, config=None):
     """timeout is how long to wait for the slot, not for the process."""
-    if engine_of(config) == CLAUDE:
-        with codex_slot(timeout):
-            claude_status()
-        return
     with codex_slot(timeout):
-        result = subprocess.run(codex_command() + ['login', 'status'], capture_output=True,
-                                text=True, encoding='utf-8', errors='replace', timeout=30,
-                                env=codex_environment(),
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    if result.returncode or 'chatgpt' not in (result.stdout + result.stderr).lower():
-        raise RuntimeError('Codex에서 ChatGPT 계정으로 로그인해 주세요. 터미널에서 codex login을 실행하면 돼요.')
+        if engine_of(config) == CLAUDE:
+            claude_status()
+        else:
+            codex_status()
+
+
+def engine_status(engine):
+    """{'engine','state','detail','plan'} for one engine, whichever is chosen. Never raises.
+
+    Outside codex_slot() on purpose, like codex_usage(): reading a login spends no quota,
+    and the 설정 card asks about both engines at once — waiting behind a 240-second
+    analysis would leave it reading 확인 중 for exactly the minutes somebody is looking.
+    """
+    found = {'engine': engine, 'state': 'unknown', 'detail': '', 'plan': ''}
+    try:
+        if engine == CLAUDE:
+            status = claude_status()
+            found['plan'] = plan_text(status.get('subscriptionType'), CLAUDE)
+        else:
+            codex_status()
+        found['state'] = 'ready'
+    except EngineMissing as exc:
+        found.update(state='missing', detail=str(exc))
+    except LoginNeeded as exc:
+        found.update(state='login', detail=str(exc))
+    except Exception as exc:
+        found['detail'] = f'{type(exc).__name__}: {exc}'
+    if found['state'] == 'ready':
+        clear_trouble(engine)
+    return found
+
+
+def login_process(engine):
+    """The engine's own login, with no window: the screen shows what it prints instead.
+
+    stdin is a pipe because a CLI that cannot catch the browser's redirect asks for the
+    code by hand, and the screen has a box that writes it here. Binary, so the reader
+    can take output in chunks — a 'paste code:' prompt ends without a newline.
+    """
+    if engine == CLAUDE:
+        command, env = claude_command() + ['auth', 'login', '--claudeai'], claude_environment()
+    else:
+        command, env = codex_command() + ['login'], codex_environment()
+    return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, env=env,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
+def open_url(url):
+    """The login page in the user's own browser, never inside the app's frame."""
+    import webbrowser
+    if not str(url or '').startswith('https://'):
+        return False
+    return webbrowser.open(url)
+
+
+# What the worker last learned about the chosen engine's login. The header reads it to
+# raise 로그인 필요; a successful check, a ready status or a finished login clears it.
+LOGIN_TROUBLE = {'engine': '', 'message': ''}
+LOGIN_TROUBLE_LOCK = threading.Lock()
+
+
+def note_trouble(engine, message):
+    with LOGIN_TROUBLE_LOCK:
+        LOGIN_TROUBLE.update(engine=engine, message=str(message))
+
+
+def clear_trouble(engine=None):
+    with LOGIN_TROUBLE_LOCK:
+        if engine is None or LOGIN_TROUBLE['engine'] == engine:
+            LOGIN_TROUBLE.update(engine='', message='')
+
+
+def login_trouble(config):
+    """The trouble message for the engine chosen *now*, or ''. A switch hides the old one."""
+    with LOGIN_TROUBLE_LOCK:
+        if LOGIN_TROUBLE['engine'] and LOGIN_TROUBLE['engine'] == engine_of(config):
+            return LOGIN_TROUBLE['message']
+    return ''
 
 
 # Codex 사용량 -------------------------------------------------------------

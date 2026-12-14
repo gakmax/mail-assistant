@@ -17,7 +17,7 @@ that break silently if you don't know them.
 ## Commands
 
 ```bash
-python -m unittest discover -s tests -v    # from the repo root; 965 tests, all platforms
+python -m unittest discover -s tests -v    # from the repo root; 987 tests, all platforms
 ```
 
 ```powershell
@@ -1494,6 +1494,40 @@ what reading dates out of a mail needs — and a saved one keeps its row via `mo
 The single `codex_slot()` still guards both engines; the name stayed because twenty
 comments cite it. The tkinter fallback cannot choose the engine (FIELDS' `model` is
 Codex's); it says which one runs.
+
+**Logging in is a process the screen watches, not a terminal it opens.** `login.Login`
+is one per process (built in `build()`, like the meter) and runs the CLI's own login —
+`claude auth login --claudeai` / `codex login` — through `services.login_process()` with
+no window, stdin and stdout piped and **binary**. Four things hold it up. The pump reads
+**chunks** (`read1`), not lines: a 'paste code here >' prompt ends without a newline, and a
+line reader would sit on it until the timeout. What it prints is searched and dropped, never
+logged — the URL carries this attempt's OAuth state. A second `start()` while one waits is
+refused, because two tabs completing two logins is how an account ends up with the one
+nobody meant. And `follow()` repaints only when `revision` moves: the code box lives inside
+the refreshable, and a repaint for nothing costs what is being typed. `open_url()` refuses
+anything but `https://` — it is the one place a string from a subprocess reaches
+`webbrowser`. Nothing automated proves a real CLI completes a windowless login; README 45-3
+is that coverage.
+
+**'Not logged in', 'not installed' and 'broken' are three sentences.** `LoginNeeded` is
+raised only when the CLI *talked about* logging in, and `EngineMissing` (its subclass) when
+it is not there at all; a Codex that crashes on start is a plain `RuntimeError` and the card
+draws 확인하지 못했어요 with the reason under it. Folding the third into the first sent a
+reader with a broken install to a login that could not help — which is the wrong-cause
+sentence `'로그인·사용량 한도·네트워크를 확인해 주세요'` already was. The worker catches
+`LoginNeeded` on its own branch: it says the CLI's sentence, writes `services.note_trouble()`
+for the header's **AI 로그인 필요** chip, and files **no** crash report (a PC that is not
+logged in would post the same report every five minutes). `login_trouble(config)` answers
+only for the engine chosen *now*, and any ready status clears it. `engine_status()` stays
+outside `codex_slot()` for `codex_usage()`'s reason: it reads a login, spends no quota, and
+must not read 확인 중 for the four minutes an analysis holds the slot.
+
+**`DEFAULTS['engine']` is `''`, and that empty string is load-bearing.** It means 'never
+chosen' — `engine_of()` still runs Codex for it — and it is the only state
+`login.auto_engine()` may change: exactly one engine ready, picked on a start-up thread,
+written through `merge_config()` (the same merge 저장 uses) and said in the 실행 log. A 저장
+writes `engine` explicitly, so a person's choice is never second-guessed. Put a real default
+back in `DEFAULTS` and the pick can never fire.
 
 **`services.codex_json()` is the one `codex exec` this app makes.** Analysis (one mail
 and a batch of them), 상담, the briefing, 초안 and 번역 differ in what they send, in how

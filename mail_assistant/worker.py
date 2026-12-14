@@ -8,9 +8,11 @@ from .overview import briefing_due, briefing_input, trend
 from .report import remember_secret, report
 from .rules import domain_of, skip_bulk, skip_reason, skipped_text
 from .notify import tell
-from .services import (BODY_LIMIT, THREAD_TURNS, Unanalyzable, analyze_many, analyze_one,
-                       briefing, check_login, context_size, fetch_mail, group_mails,
-                       prepare, read_password, thread_context)
+from .services import (BODY_LIMIT, THREAD_TURNS, LoginNeeded, Unanalyzable, analyze_many,
+                       analyze_one, briefing, check_login, clear_trouble, context_size,
+                       fetch_mail, group_mails, note_trouble, prepare, read_password,
+                       thread_context)
+from .settings import engine_name, engine_of
 
 # A failed briefing waits this long, rather than retrying on every 180-second cycle.
 BRIEF_BACKOFF = 1800
@@ -70,7 +72,12 @@ def run(config, directory, stop, notify, wake=None):
             pending = store.pending(account, time.time())
             if pending and time.time() >= next_analysis and not stop.is_set():
                 try:
-                    check_login(config=config)
+                    try:
+                        check_login(config=config)
+                    except LoginNeeded as exc:
+                        note_trouble(engine_of(config), str(exc))
+                        raise
+                    clear_trouble(engine_of(config))
                     # 파싱부터 먼저. 분석할 수 없는 메일은 Codex를 한 번도 부르지 않고
                     # 여기서 내려놓고, 남은 것만 크기와 실패 횟수를 들고 묶음으로 간다.
                     ready, entries, skipped = {}, [], 0
@@ -174,10 +181,17 @@ def run(config, directory, stop, notify, wake=None):
                                 # exactly like a whole one.
                                 messages.append(f'본문이 길어 앞부분 {BODY_LIMIT:,}자만 분석: '
                                                 f'{subject_of(row)}')
-                except Exception as exc:
-                    report('Codex 로그인 확인 실패', exc)
+                except LoginNeeded as exc:
+                    # Not a crash and not reported: a PC that is not logged in would post
+                    # the same report every five minutes, and the reader is the one who
+                    # can fix it — the header's 로그인 필요 chip is how they hear.
                     next_analysis = time.time() + 300
-                    messages.append('Codex ChatGPT 로그인을 확인해 주세요. 5분 뒤에 다시 시도해요.')
+                    messages.append(f'{exc} 5분 뒤에 다시 시도해요.')
+                except Exception as exc:
+                    report('분석 준비 실패', exc)
+                    next_analysis = time.time() + 300
+                    messages.append(f'{engine_name(config)} 분석을 시작하지 못했어요. '
+                                    '5분 뒤에 다시 시도해요.')
             # 분석이 끝난 직후. 창 밖으로 나가는 유일한 것이고, 알린 뒤에는 표시를
             # 남겨 같은 메일을 다시 알리지 않는다 — tell()이 둘 다 한다.
             try:
