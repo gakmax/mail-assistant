@@ -29,7 +29,7 @@ SCREENS = ('webui.py', 'app.py', 'updater.py', 'usage.py', 'settings.py', 'money
 
 # Codex가 읽는 상수. 이름으로 거르는 이유는 위치로 거를 수 없기 때문이다 — 프롬프트와
 # 사용자 오류 문장이 같은 모듈 안에 몇 줄 간격으로 서 있다.
-PROMPTS = {'CHAT_PROMPT', 'BRIEF_PROMPT', 'CLIP_NOTE', 'MONEY_RULES', 'ANALYSIS_RULES',
+PROMPTS = {'CHAT_PROMPT', 'BRIEF_PROMPT', 'CLAUDE_SYSTEM', 'CLIP_NOTE', 'MONEY_RULES', 'ANALYSIS_RULES',
            'BATCH_PROMPT', 'TRANSLATE_PROMPT', 'DRAFT_PROMPT'}
 
 # 개발자에게만 닿는 예외. 사용자가 읽는 화면에는 올라오지 않는다.

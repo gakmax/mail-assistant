@@ -1576,7 +1576,7 @@ class RoomPreviewTests(unittest.TestCase):
 
     def test_an_answer_is_marked_as_codex(self):
         self.assertEqual(room_preview({'role': 'codex', 'last': '9월 14일입니다.'}),
-                         'Codex: 9월 14일입니다.')
+                         'AI: 9월 14일입니다.')
 
     def test_a_room_with_nothing_in_it_previews_nothing(self):
         self.assertEqual(room_preview({'role': '', 'last': ''}), '')

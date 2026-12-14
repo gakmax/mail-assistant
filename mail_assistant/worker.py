@@ -70,7 +70,7 @@ def run(config, directory, stop, notify, wake=None):
             pending = store.pending(account, time.time())
             if pending and time.time() >= next_analysis and not stop.is_set():
                 try:
-                    check_login()
+                    check_login(config=config)
                     # 파싱부터 먼저. 분석할 수 없는 메일은 Codex를 한 번도 부르지 않고
                     # 여기서 내려놓고, 남은 것만 크기와 실패 횟수를 들고 묶음으로 간다.
                     ready, entries, skipped = {}, [], 0

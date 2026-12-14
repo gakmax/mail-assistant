@@ -22,8 +22,8 @@ from .excel import mailto
 from .hub import line_text
 from .overview import overview
 from .report import remember_secret, report
-from .settings import (FIELDS, GRADE_NOTE, model_label, model_rows, normalize,
-                       read_models)
+from .settings import (CODEX, FIELDS, engine_models, engine_name, engine_of, grade_note,
+                       model_label, model_rows, normalize)
 from .style import ACCENT, CALM, DASH_BLUE, DASH_GREEN, DASH_RED, SOON, TODAY_FILL, tk_color
 # Size and one sentence: webui imports no toolkit at module level, and both windows
 # should open at the same size — and say the same thing when 다시 분석 was refused.
@@ -573,7 +573,7 @@ class App:
         card.pack(fill='x')
         card.columnconfigure(2, weight=1)
         self.lamps = {}
-        for row, (title, initial) in enumerate((('실행', '중지됨'), ('Codex 로그인', '확인 중'),
+        for row, (title, initial) in enumerate((('실행', '중지됨'), ('AI 로그인', '확인 중'),
                                                 ('메일 비밀번호', '확인 중'), ('마지막 확인', '—'),
                                                 ('마지막 반영', '—'))):
             ttk.Label(card, text=title, width=14).grid(row=row, column=0, sticky='w', pady=3)
@@ -588,7 +588,7 @@ class App:
         for key, label, command in (('start', '시작', self.start), ('stop', '중지', self.halt),
                                     ('now', '지금 확인', self.check_now), ('excel', '엑셀 열기', self.open_excel),
                                     ('test', '연결 테스트', self.test_connection),
-                                    ('login', 'Codex 로그인', self.codex_login)):
+                                    ('login', 'AI 로그인', self.codex_login)):
             button = ttk.Button(buttons, text=f'{ICONS[key]} {label}', command=command, style='Action.TButton')
             button.pack(side='left', padx=(0, 8))
             self.buttons[key] = button
@@ -605,7 +605,7 @@ class App:
         footer.pack(fill='x', pady=(8, 0))
         ttk.Button(footer, text=f"{ICONS['folder']} 데이터 폴더", style='Action.TButton',
                    command=lambda: os.startfile(self.directory)).pack(side='left')
-        ttk.Button(footer, text='Codex 상태 다시 확인', style='Action.TButton',
+        ttk.Button(footer, text='AI 엔진 상태 다시 확인', style='Action.TButton',
                    command=self.check_codex).pack(side='left', padx=8)
         self.update_button = ttk.Button(footer, text=f"{ICONS['update']} 업데이트", style='Action.TButton',
                                         command=lambda: self.open_offer())
@@ -631,7 +631,7 @@ class App:
         ttk.Button(parent, text='찾기', command=self.pick_workbook).grid(
             row=self.field_rows['workbook'], column=2, padx=(6, 0))
         ttk.Label(parent, text='비밀번호는 Windows 자격 증명에 저장됩니다. 저장 후에는 빈칸으로 두어도 됩니다.\n'
-                               '메일 본문은 분석을 위해 로그인한 Codex 계정으로 전송됩니다.',
+                               '메일 본문은 분석을 위해 설정에서 고른 AI 엔진의 로그인한 계정으로 보내져요.',
                   wraplength=620).grid(row=len(FIELDS), column=0, columnspan=3, sticky='w', pady=(12, 0))
         row = ttk.Frame(parent)
         row.grid(row=len(FIELDS) + 1, column=0, columnspan=3, sticky='w', pady=(16, 0))
@@ -650,7 +650,10 @@ class App:
         """
         box = ttk.Frame(parent)
         box.grid(row=index, column=1, sticky='ew', pady=5)
-        rows = model_rows(read_models(), variable.get())
+        # The fallback offers Codex's list only: the engine is chosen on the web 설정,
+        # and this field is FIELDS' 'model', which is Codex's key. With Claude chosen it
+        # still edits the Codex model, and the label under it says which engine runs.
+        rows = model_rows(engine_models(CODEX), variable.get(), CODEX)
         labels = {model_label(row): row for row in rows}
         self.model_choice = tk.StringVar(
             value=next((model_label(row) for row in rows if row['value'] == variable.get()),
@@ -669,7 +672,11 @@ class App:
         picker.bind('<<ComboboxSelected>>', apply)
         note = ttk.Label(box, text='', wraplength=420, foreground='#52525b')
         note.pack(anchor='w', pady=(3, 0))
-        ttk.Label(box, text=GRADE_NOTE, wraplength=420, foreground='#8a8a94').pack(anchor='w')
+        ttk.Label(box, text=grade_note(CODEX), wraplength=420, foreground='#8a8a94').pack(anchor='w')
+        if engine_of(self.config) != CODEX:
+            ttk.Label(box, text=f'지금 분석은 {engine_name(self.config)}가 맡고 있어요. '
+                                '엔진과 그 모델은 새 화면의 설정에서 바꿀 수 있어요.',
+                      wraplength=420, foreground='#8a8a94').pack(anchor='w')
         apply()
 
     def pick_workbook(self):
@@ -763,16 +770,17 @@ class App:
         threading.Thread(target=task, daemon=True).start()
 
     def check_codex(self):
-        self.set_lamp('Codex 로그인', '확인 중')
-        self.background('codex', self.services['login_state'], self.show_codex)
+        self.set_lamp('AI 로그인', '확인 중')
+        self.background('codex', lambda: self.services['login_state'](self.config),
+                        self.show_codex)
 
     def show_codex(self, result):
         if isinstance(result, Exception):
-            self.set_lamp('Codex 로그인', '확인 실패')
-            self.log(f'Codex 상태 확인 실패: {result}')
+            self.set_lamp('AI 로그인', '확인 실패')
+            self.log(f'AI 엔진 상태 확인 실패: {result}')
             return
         state, detail = result
-        self.set_lamp('Codex 로그인', state)
+        self.set_lamp('AI 로그인', state)
         if state != '연결됨':
             self.log(detail)
 
@@ -867,13 +875,13 @@ class App:
 
     def codex_login(self):
         try:
-            subprocess.Popen(self.services['codex_command']() + ['login'],
-                             env=self.services['codex_environment'](),
-                             creationflags=subprocess.CREATE_NEW_CONSOLE)
-            self.log('Codex 로그인 창을 열었어요. 로그인한 뒤에 상태를 다시 확인해 주세요.')
+            command, env = self.services['login_command'](self.config)
+            subprocess.Popen(command, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            self.log(f'{engine_name(self.config)} 로그인 창을 열었어요. '
+                     '로그인한 뒤에 상태를 다시 확인해 주세요.')
         except Exception as exc:
-            report('Codex 로그인 실행 실패', exc)
-            messagebox.showerror('Codex 로그인', str(exc))
+            report('AI 엔진 로그인 실행 실패', exc)
+            messagebox.showerror(f'{engine_name(self.config)} 로그인', str(exc))
 
     def open_excel(self):
         path = self.config.get('workbook', '')

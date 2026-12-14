@@ -1,4 +1,4 @@
-"""Codex 사용량 — the account's own rate limits, as state a screen can draw.
+"""사용량 — the analysis engine's own rate limits, as state a screen can draw.
 
 Beside updater.py and for the same reasons: both windows draw it, the beat has to be
 one place, and nothing here imports a toolkit, which is what lets the tests cover every
@@ -22,7 +22,10 @@ CALM, WARN, FULL = 'calm', 'warn', 'full'
 WARN_PERCENT = 70
 FULL_PERCENT = 90
 
-# What ChatGPT calls the plan, in the word the account holder sees on the web.
+# What each engine's account calls the plan, in the word its holder sees on the web.
+CLAUDE_PLANS = {'free': 'Free', 'pro': 'Pro', 'max': 'Max', 'team': 'Team',
+                'enterprise': 'Enterprise'}
+ENGINE_LABELS = {'codex': 'Codex', 'claude': 'Claude'}
 PLANS = {'free': 'Free', 'go': 'Go', 'plus': 'Plus', 'pro': 'Pro', 'prolite': 'Pro Lite',
          'team': 'Team', 'business': 'Business', 'enterprise': 'Enterprise', 'edu': 'Edu'}
 
@@ -60,13 +63,62 @@ def snapshot(payload, at=None):
     if primary is None and secondary is None:
         return {}
     allowed = payload.get('ordinaryUsageAllowed')
+    stamp = payload.get('at') if at is None else at
     return {'primary': primary, 'secondary': secondary,
             'plan': str(data.get('planType') or ''),
+            'engine': str(payload.get('engine') or 'codex'),
             # Two ways of being out: the backend says so outright, or it names the limit
             # that was reached. Never inferred from 100% — a percentage is a measurement
             # and the permission is the backend's own answer.
             'blocked': bool(data.get('rateLimitReachedType')) or allowed is False,
-            'at': time.time() if at is None else float(at)}
+            # A Claude reading was taken when its call came back, not when it is read here.
+            'at': time.time() if stamp is None else float(stamp)}
+
+
+# Claude Code 의 창 이름과 길이(분). 이 둘이 primary/secondary 로 가는 것은 Codex 의
+# 5시간·주간 창과 같은 뜻이기 때문이고, 그래서 capacity() 가 primary 를 보는 규칙이 그대로
+# 맞는다. 모델별 주간 창(seven_day_opus 따위)은 칩이 그릴 자리가 없어 건너뛴다.
+CLAUDE_WINDOWS = (('five_hour', 'primary', 300), ('seven_day', 'secondary', 10080))
+
+
+def claude_payload(info, at=None, plan='', now=None):
+    """`claude -p` 의 rate_limit_event 를 snapshot() 이 읽는 Codex 모양으로. Pure.
+
+    {} for anything that is not one: a reading nobody has taken draws nothing. utilization
+    arrives as a fraction (0.29), and the permission is the event's own `status` — never
+    inferred from how full a window is, for the reason snapshot() gives.
+
+    Unlike Codex's, this reading is not asked for: it rides home on an analysis, and a
+    quiet afternoon can leave it hours old. A window whose own reset time has passed is
+    therefore drawn empty and open — that is what the account would say if it were asked,
+    and a chip still reading 한도 도달 at four o'clock for a window that reopened at two
+    would be the same silence as a 지금 확인 that never reached GitHub.
+    """
+    moment = time.time() if now is None else float(now)
+    if not isinstance(info, dict):
+        return {}
+    windows = info.get('unifiedWindows')
+    if not isinstance(windows, dict):
+        return {}
+    limits, rejected = {}, info.get('status') == 'rejected'
+    for name, slot, minutes in CLAUDE_WINDOWS:
+        window = windows.get(name)
+        if not isinstance(window, dict) or not isinstance(window.get('utilization'), (int, float)):
+            continue
+        resets = window.get('resetsAt')
+        over = isinstance(resets, (int, float)) and 0 < resets <= moment
+        limits[slot] = {'usedPercent': 0.0 if over else float(window['utilization']) * 100,
+                        'windowDurationMins': minutes, 'resetsAt': None if over else resets}
+        if not over and window.get('status') == 'rejected':
+            rejected = True
+        elif over and name == info.get('rateLimitType'):
+            rejected = False        # the window that said no has reopened since
+    if not limits:
+        return {}
+    limits['planType'] = plan
+    limits['rateLimitReachedType'] = info.get('rateLimitType') if rejected else None
+    return {'rateLimits': limits, 'ordinaryUsageAllowed': not rejected,
+            'engine': 'claude', 'at': at}
 
 
 def window_name(minutes):
@@ -125,7 +177,10 @@ def level_of(percent, blocked=False):
     return WARN if percent >= WARN_PERCENT else CALM
 
 
-def plan_text(plan):
+def plan_text(plan, engine='codex'):
+    if engine == 'claude':
+        name = CLAUDE_PLANS.get(str(plan or '').lower())
+        return f'Claude {name} 요금제' if name else ''
     name = PLANS.get(str(plan or '').lower())
     return f'ChatGPT {name} 요금제' if name else ''
 
@@ -163,10 +218,12 @@ def view(snap, message='', now=None, analysed=None):
     # 통당 값은 5시간 창으로 잰다 — 주간 창은 며칠에 걸쳐 차므로 '지금 속도'가 아니다.
     reading = capacity((snap.get('primary') or {}).get('percent'), analysed) \
         if analysed is not None else None
-    lines += [capacity_line(reading), plan_text(snap.get('plan')),
+    engine = snap.get('engine') or 'codex'
+    label = ENGINE_LABELS.get(engine, 'Codex')
+    lines += [capacity_line(reading), plan_text(snap.get('plan'), engine),
               taken_text(snap.get('at'), now), message]
     return {'known': True,
-            'text': 'Codex 한도 도달' if blocked else f"Codex 사용량 {top['percent']}%",
+            'text': f'{label} 한도 도달' if blocked else f"{label} 사용량 {top['percent']}%",
             'percent': top['percent'],
             'level': level_of(top['percent'], blocked),
             'capacity': reading,
@@ -225,29 +282,43 @@ CAPACITY_TIP = ('계정이 말한 사용률을 이 앱이 그 창에서 분석�
 def read_error(exc):
     """Why the last read failed, in one line. The chip keeps the older reading beside it."""
     if isinstance(exc, TimeoutError):
-        return 'Codex 사용량을 확인하지 못했어요. 응답이 없어요.'
-    return f'Codex 사용량을 확인하지 못했어요. {type(exc).__name__}: {exc}'
+        return '사용량을 확인하지 못했어요. 응답이 없어요.'
+    return f'사용량을 확인하지 못했어요. {type(exc).__name__}: {exc}'
 
 
 class Meter:
     """One per process. The screens read `view()`; the beat calls `watch()`.
 
     `read` is injected rather than imported so the tests drive every state without a
-    Codex, exactly as Updater takes its directory and config.
+    Codex, exactly as Updater takes its directory and config. `mark` says when the thing
+    being read has moved without the interval passing — the engine was switched, or a
+    Claude call brought a fresh reading home — and a moved mark drops the old reading,
+    because the other engine's 32% is not this one's.
     """
 
-    def __init__(self, read=None, interval=READ_SECONDS):
+    def __init__(self, read=None, interval=READ_SECONDS, mark=None):
         self.read = read
         self.interval = interval
+        self.mark = mark
+        self.seen = None
         self.snapshot = {}
         self.message = ''
         self.at = 0.0               # monotonic of the last attempt, failures included
         self.busy = False
         self.lock = threading.Lock()
 
+    def marked(self):
+        try:
+            return self.mark() if self.mark is not None else None
+        except Exception:
+            return None
+
     def due(self, now=None):
         moment = time.monotonic() if now is None else now
-        return not self.busy and (self.at <= 0 or moment - self.at >= self.interval)
+        if self.busy:
+            return False
+        return (self.at <= 0 or moment - self.at >= self.interval
+                or self.marked() != self.seen)
 
     def look(self):
         """Blocking; run it through nicegui.run.io_bound. Never raises.
@@ -261,6 +332,9 @@ class Meter:
             if self.busy:
                 return None         # another page's beat is already asking
             self.busy = True
+        token = self.marked()
+        if token != self.seen:
+            self.snapshot, self.message, self.seen = {}, '', token
         try:
             found = snapshot(self.read())
         except Exception as exc:

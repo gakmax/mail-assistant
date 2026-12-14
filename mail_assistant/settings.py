@@ -6,6 +6,10 @@ import os
 from pathlib import Path, PureWindowsPath
 
 DEFAULTS = {'host': 'pop3s.hiworks.com', 'port': 995, 'interval': 180, 'email': '', 'model': '',
+            # 분석 엔진. 비어 있으면 Codex — 이 키가 생기기 전에 설치된 PC는 하던 대로 돈다.
+            # 모델은 엔진마다 따로 산다: Codex 슬러그는 Claude Code 에서 뜻이 없고, 엔진을
+            # 바꿨다 돌아왔을 때 고른 모델이 사라져 있으면 안 된다.
+            'engine': 'codex', 'claude_model': '',
             # 창 밖 알림. FIELDS에 없는 것은 글자를 입력하는 칸이 아니기 때문이고,
             # normalize()가 values에 있는 키를 그대로 통과시키므로 저장은 같이 된다.
             'notify': '1',
@@ -15,6 +19,9 @@ DEFAULTS = {'host': 'pop3s.hiworks.com', 'port': 995, 'interval': 180, 'email': 
 FIELDS = (('email', '메일 계정'), ('password', '메일 전용 비밀번호'), ('host', '수신 서버'),
           ('port', 'SSL 포트'), ('interval', '확인 간격(초, 최소 60)'), ('workbook', '엑셀 파일'),
           ('model', 'Codex 모델'))
+# FIELDS 의 'model' 은 Codex 의 칸이다(그 키가 먼저 있었다). 엔진과 Claude 모델은 글자를
+# 적는 칸이 아니라 고르는 칸이라 FIELDS 밖에 있고, normalize() 가 values 의 키를 그대로
+# 통과시키므로 같은 저장 단추가 함께 저장한다 — notify 와 같은 자리다.
 
 DEFAULT_MODEL = {'value': '', 'name': '기본값', 'power': '', 'cost': '',
                  # 고르지 않아도 도는 자리이므로 남는다 — Codex가 한 번도 돈 적 없는 PC에는
@@ -44,6 +51,27 @@ NO_MODELS = ('Codex 모델 목록을 찾지 못했어요. Codex를 한 번 실�
              '이 자리에 고를 수 있는 모델이 나타나요.')
 
 
+# 분석 엔진 -----------------------------------------------------------------
+CODEX, CLAUDE = 'codex', 'claude'
+ENGINES = {CODEX: 'Codex', CLAUDE: 'Claude Code'}
+# 엔진마다 모델이 저장되는 키. 'model' 이 Codex 의 것인 이유는 그 키가 먼저 있었기 때문이다.
+MODEL_KEYS = {CODEX: 'model', CLAUDE: 'claude_model'}
+
+
+def engine_of(config):
+    """'codex' | 'claude'. Anything unknown is Codex, which is what ran before the choice existed."""
+    value = str((config or {}).get('engine') or '').strip().lower()
+    return value if value in ENGINES else CODEX
+
+
+def engine_name(config):
+    return ENGINES[engine_of(config)]
+
+
+def model_key(engine):
+    return MODEL_KEYS.get(engine, 'model')
+
+
 def field_errors(values):
     """{field: message} so a form can mark the field instead of raising one dialog.
 
@@ -67,8 +95,11 @@ def field_errors(values):
     path = PureWindowsPath(str(values.get('workbook', '')).strip())
     if not path.is_absolute() or path.suffix.lower() != '.xlsx':
         errors['workbook'] = '엑셀 파일은 절대 경로의 .xlsx 파일로 지정해 주세요.'
-    if not model_ok(values.get('model', '')):
-        errors['model'] = '모델 이름은 공백 없이 한 단어로 적어 주세요.'
+    for key in MODEL_KEYS.values():
+        if not model_ok(values.get(key, '')):
+            errors[key] = '모델 이름은 공백 없이 한 단어로 적어 주세요.'
+    if str(values.get('engine') or CODEX).strip().lower() not in ENGINES:
+        errors['engine'] = '분석 엔진은 Codex나 Claude Code 중에서 골라 주세요.'
     return errors
 
 
@@ -93,8 +124,12 @@ def normalize(values):
     path = PureWindowsPath(updated.get('workbook', ''))
     if not path.is_absolute() or path.suffix.lower() != '.xlsx':
         raise ValueError('엑셀 파일은 절대 경로의 .xlsx 파일로 지정해 주세요.')
-    if not model_ok(updated.get('model', '')):
+    if not all(model_ok(updated.get(key, '')) for key in MODEL_KEYS.values()):
         raise ValueError('모델 이름은 공백 없이 한 단어로 적어 주세요.')
+    if 'engine' in updated:
+        updated['engine'] = updated['engine'].lower() or CODEX
+        if updated['engine'] not in ENGINES:
+            raise ValueError('분석 엔진은 Codex나 Claude Code 중에서 골라 주세요.')
     return updated
 
 
@@ -156,7 +191,33 @@ def read_models(path=None):
         return []
 
 
-def model_rows(models, current=''):
+# Claude Code 의 모델은 별칭으로 고른다. Codex 처럼 읽을 캐시가 없고, 별칭은 슬러그와
+# 달리 낡지 않는다 — 'sonnet' 은 언제나 그 계열의 최신을 가리키므로, 이 목록은 몇 주 뒤에
+# 사라진 이름을 권하는 화면이 되지 않는다. 그것이 'Codex 목록은 읽고 싣지 않는다'는 규칙의
+# 이유였고, 여기서는 별칭이 같은 일을 한다. 가장 강한 것부터, model_traits() 가 자리를
+# 말로 바꾸는 순서다. fable 은 일부러 빠졌다: 메일에서 날짜를 가려내는 일에 가장 비싼
+# 모델이 필요하지 않고, 구독 한도는 그만큼 빨리 닿는다. 저장돼 있으면 줄은 남는다.
+CLAUDE_MODELS = [('opus', 'Opus', 'opus · 가장 꼼꼼하게 읽지만 한도를 빨리 써요'),
+                 ('sonnet', 'Sonnet', 'sonnet · 메일 분석에 알맞은 균형이에요'),
+                 ('haiku', 'Haiku', 'haiku · 빠르고 한도를 적게 쓰지만 상대 날짜를 놓칠 수 있어요')]
+DEFAULT_HINTS = {CODEX: DEFAULT_MODEL['hint'],
+                 CLAUDE: 'Claude Code가 정한 모델을 그대로 써요. '
+                         '어떤 모델이 쓰였는지는 이 화면에 나오지 않아요.'}
+GRADE_NOTES = {CODEX: GRADE_NOTE,
+               CLAUDE: '성능·사용량 표시는 Opus·Sonnet·Haiku의 일반적인 차이를 옮긴 거예요. '
+                       '실제 사용량은 메일 길이와 분석 횟수에 따라 달라져요.'}
+
+
+def engine_models(engine):
+    """What the dropdown offers for this engine: Codex's own cache, or Claude's aliases."""
+    return list(CLAUDE_MODELS) if engine == CLAUDE else read_models()
+
+
+def grade_note(engine):
+    return GRADE_NOTES.get(engine, GRADE_NOTE)
+
+
+def model_rows(models, current='', engine=CODEX):
     """The dropdown: [{'value','name','power','cost','hint','recommended'}], 기본값 first.
 
     There is no 직접 입력 row any more. Typing a slug was the developer's answer to a
@@ -165,7 +226,7 @@ def model_rows(models, current=''):
     screen to explain it. A model saved before it left the cache still keeps a row of
     its own, so opening 설정 never silently reselects something else.
     """
-    rows = [dict(DEFAULT_MODEL)]
+    rows = [dict(DEFAULT_MODEL, hint=DEFAULT_HINTS.get(engine, DEFAULT_MODEL['hint']))]
     total = len(models)
     for index, (slug, name, hint) in enumerate(models):
         power, cost = model_traits(index, total)
@@ -174,7 +235,7 @@ def model_rows(models, current=''):
     saved = str(current or '').strip()
     if saved and not any(row['value'] == saved for row in rows):
         rows.append({'value': saved, 'name': saved, 'power': '', 'cost': '',
-                     'hint': '지금 설정된 모델이에요. Codex 목록에는 없어요.'})
+                     'hint': f'지금 설정된 모델이에요. {ENGINES.get(engine, "Codex")} 목록에는 없어요.'})
     picked = recommended_slug(models)
     for row in rows:
         # 기본값 줄에는 붙지 않는다: 그 줄은 '고르지 않음'이고, 고르지 않은 것을 권할 수는 없다.

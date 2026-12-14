@@ -2443,7 +2443,7 @@ class ChatReplyTests(unittest.TestCase):
     def test_a_failed_turn_says_nothing_about_stdout(self):
         seen, error = self.run_chat(None, returncode=1)
         self.assertIsInstance(error, RuntimeError)
-        self.assertIn('Codex 응답을 받지 못했어요', str(error))
+        self.assertIn('AI 응답을 받지 못했어요', str(error))
 
     def test_the_schema_allows_only_a_reply_string(self):
         shape = chat_schema()
@@ -2745,7 +2745,7 @@ class CodexInvocationTests(unittest.TestCase):
             return types.SimpleNamespace(returncode=1, stdout='', stderr='')
 
         callers = ((lambda: translate('hello', '', {}), '번역하지 못했어요'),
-                   (lambda: chat_reply('질문', config={}), 'Codex 응답을 받지 못했어요'),
+                   (lambda: chat_reply('질문', config={}), 'AI 응답을 받지 못했어요'),
                    (lambda: briefing({}, {}), '브리핑을 만들지 못했어요'))
         with patch('mail_assistant.services.codex_command', return_value=['codex']), \
              patch('mail_assistant.services.subprocess.run', side_effect=fake_run):

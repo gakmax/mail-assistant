@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Windows-only tkinter app with a second, web-based set of screens. Polls a POP3 mailbox (Hiworks is only the default host), sends each mail to the
-Codex CLI for analysis, stores everything in sqlite, and writes the result into a
+Codex CLI or Claude Code (`config['engine']`) for analysis, stores everything in sqlite, and writes the result into a
 desktop Excel workbook over COM. The window (`app.py`) reads from the database,
 not from the workbook: 현황·메일·일정·실행·설정 tabs over `mail.db` — those are the
 tkinter fallback's own tab names, and the web screens call the same first page
@@ -17,7 +17,7 @@ that break silently if you don't know them.
 ## Commands
 
 ```bash
-python -m unittest discover -s tests -v    # from the repo root; 865 tests, all platforms
+python -m unittest discover -s tests -v    # from the repo root; 965 tests, all platforms
 ```
 
 ```powershell
@@ -1447,6 +1447,53 @@ worst failure this app has is a wrong deadline and that is what a light model pr
 기본값 keeps its row and stays what an unset config means — a PC where Codex has never
 run has no list to choose from — but it is no longer implied to be the best: its hint
 now says out loud that the screen cannot tell you what ran.
+
+**There are two engines, and `services.model_json()` is the only thing that knows.**
+`config['engine']` is `'codex'` (also what a missing or unknown value means, so an install
+from before the choice runs as it did) or `'claude'`, and `model_json()` hands the same
+prefix, prompt, payload, schema, failure sentence and effort to `codex_json()` or
+`claude_json()`. Every feature calls `model_json()`; nothing above it may branch on the
+engine, or the next feature added will only work on one of them. Four things hold the
+Claude side up, and each is a place it breaks quietly:
+
+* **`--safe-mode` is the isolation, and `--bare` is not available.** Without it the user's
+  own CLAUDE.md, plugins, SessionStart hooks and MCP servers ride into a mail analysis —
+  a probe on the dev box had a Vercel plugin's hook output in the stream. `--bare` would
+  do it too and refuses OAuth, which is the subscription login this app exists to use.
+  `--tools ""` leaves only the `StructuredOutput` tool `--json-schema` adds, which is
+  where the answer is read from (`result.structured_output`, never `result.result`, the
+  text). `--system-prompt` replaces Claude Code's coding-agent prompt, which is what took
+  the fixed cost per call from Codex's ~15,500 tokens to ~1,150.
+* **`--no-session-persistence` is `--ephemeral`'s twin and for the same reason** — a
+  transcript would put mail bodies under `~/.claude/projects`. The run's cwd is its own
+  empty temp folder, so there is no project for a CLAUDE.md to be found in either way.
+* **`claude_environment()` drops `ANTHROPIC_API_KEY`**, exactly as `codex_environment()`
+  drops `OPENAI_API_KEY`: a key left by some other tool would bill that key instead of the
+  account the user logged in with. `CLAUDE_CONFIG_DIR` must survive — it is where the
+  login lives.
+* **Claude 사용량 is remembered, never asked.** There is no app-server: the CLI reports quota
+  only as the `rate_limit_event` line of a `--output-format stream-json` run (not `json`,
+  which lacks it), so `claude_json()` keeps the last one in `CLAUDE_SEEN` — *before* judging
+  the answer, because a run refused for quota is the reading the chip most needs — and
+  `claude_usage()` hands it to `usage.claude_payload()`, which reshapes it into the Codex
+  payload `snapshot()` already reads (`five_hour` → primary, `seven_day` → secondary,
+  `utilization` is a fraction). Asking with a throwaway turn would spend the quota it
+  measures, so before the first analysis of a run the chip draws nothing, and the 실행 card
+  says when it will (`CLAUDE_USAGE_EMPTY`). A reading can sit for hours on a quiet day, so a
+  window whose `resetsAt` has passed is drawn at 0% and open. `Meter`'s `mark`
+  (`services.usage_mark()`) is what makes a fresh reading or an engine switch show at once
+  instead of on `READ_SECONDS`, and a moved mark drops the old snapshot — Codex's 80% is
+  not Claude's.
+
+Models are per engine (`model` for Codex because that key came first, `claude_model` for
+Claude) so switching back does not lose a choice. Claude's list is **aliases shipped in
+`settings.CLAUDE_MODELS`** (opus/sonnet/haiku), and that is not a breach of 'read, never
+shipped': the rule exists because Codex *slugs* go stale, and an alias by definition points
+at the family's latest. `fable` is left off on purpose — the most expensive model is not
+what reading dates out of a mail needs — and a saved one keeps its row via `model_rows()`.
+The single `codex_slot()` still guards both engines; the name stayed because twenty
+comments cite it. The tkinter fallback cannot choose the engine (FIELDS' `model` is
+Codex's); it says which one runs.
 
 **`services.codex_json()` is the one `codex exec` this app makes.** Analysis (one mail
 and a batch of them), 상담, the briefing, 초안 and 번역 differ in what they send, in how

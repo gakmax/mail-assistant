@@ -1,3 +1,3 @@
-"""POP3 mail → Codex → desktop Excel."""
+"""POP3 mail → Codex or Claude Code → desktop Excel."""
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"

@@ -35,8 +35,9 @@ from .money import (CURRENCIES as MONEY_CURRENCIES, KINDS as MONEY_KINDS,
                     skipped_text, totals, trend as money_trend)
 from .notify import enabled as notify_enabled
 from .rules import skip_bulk
-from .settings import (DEFAULTS, FIELDS, GRADE_NOTE, NO_MODELS, RECOMMEND_WHY,
-                       field_errors, model_label, model_rows, normalize, read_models)
+from .settings import (CLAUDE, DEFAULTS, ENGINES, FIELDS, NO_MODELS, RECOMMEND_WHY,
+                       engine_models, engine_name, engine_of, field_errors, grade_note,
+                       model_key, model_label, model_rows, normalize)
 from .style import (CALM, LINK, NEUTRAL, SOON, TDS_BLUE_50, TDS_BLUE_300, TDS_BLUE_600,
                     TDS_GREEN_500, TDS_GREY_50,
                     TDS_GREY_100, TDS_GREY_150, TDS_GREY_200, TDS_GREY_700, TDS_GREY_900,
@@ -93,6 +94,11 @@ RUN_LINES = 8
 # hears, exactly as WATCH_SECONDS does for the update check.
 USAGE_SECONDS = 120.0
 USAGE_FIRST = 1.5
+# Claude Code reports quota only as a by-product of a turn, so before the first analysis
+# of this run there is nothing to show and nothing to ask — and 지금 확인 cannot change
+# that, which is why the card says what will.
+CLAUDE_USAGE_EMPTY = ('Claude Code는 분석을 한 번 하고 나면 사용량을 알려줘요. '
+                      '이번 실행에서는 아직 부르지 않았어요.')
 # Three states and no green: a quota that is fine is not an achievement to light up,
 # it is the absence of news — the same reason the 분석 실패 card is missing at 0.
 USAGE_TONES = {USAGE_CALM: MUTED, USAGE_WARN: css_color(SOON), USAGE_FULL: css_color(URGENT)}
@@ -2558,7 +2564,7 @@ def room_preview(row):
     text = ' '.join(str(row.get('last') or '').split())
     if not text:
         return ''
-    line = ('나: ' if row.get('role') == 'user' else 'Codex: ') + text
+    line = ('나: ' if row.get('role') == 'user' else 'AI: ') + text
     if len(line) <= ROOM_PREVIEW_MAX:
         return line
     return line[:ROOM_PREVIEW_MAX - 1].rstrip() + '…'
@@ -2787,8 +2793,8 @@ def row_value(row, key, fallback=''):
 # Said on the button rather than in a banner over the mail: whether a body is
 # foreign is a judgement this app makes from its letters, and a sentence claiming it
 # would be wrong about a Korean mail with a long English thread quoted under it.
-TRANSLATE_TIP = ('본문을 한국어로 옮깁니다. 분석과 같은 Codex 한 자리를 쓰므로 '
-                 '분석 중이면 그 뒤에 처리됩니다.')
+TRANSLATE_TIP = ('본문을 한국어로 옮겨요. 분석과 같은 AI 한 자리를 쓰므로 '
+                 '분석 중이면 그 뒤에 처리돼요.')
 
 
 def model_option(row):
@@ -2817,7 +2823,7 @@ def clipped_note(total, limit=BODY_LIMIT):
 def translated_note(language):
     """번역문 위에 붙는 한 줄. What it was, and what it cannot be trusted for."""
     source = f'{language} 원문을' if language else '원문을'
-    return f'{source} Codex가 옮긴 거예요. 금액·수량·날짜·품번은 원문에서 확인해 주세요.'
+    return f'{source} AI가 옮긴 거예요. 금액·수량·날짜·품번은 원문에서 확인해 주세요.'
 
 
 def detail_view(row):
@@ -5043,7 +5049,15 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
     # draws, and its own gate is what keeps ten open tabs to one read between them.
     # `services` decides whether it can ask at all, so off Windows — or with no Codex
     # on PATH — the chip is simply absent rather than reading 0%.
-    meter = UsageMeter((services or {}).get('codex_usage'))
+    # The engine is read from the live config on every read, so switching it in 설정
+    # takes effect on the next beat; `mark` is what makes that beat come at once.
+    read_usage = (services or {}).get('model_usage')
+    usage_mark = (services or {}).get('usage_mark')
+    if read_usage is not None:
+        meter = UsageMeter(lambda: read_usage(config),
+                           mark=(lambda: usage_mark(config)) if usage_mark else None)
+    else:
+        meter = UsageMeter((services or {}).get('codex_usage'))
 
     chrome_cache = {'counts': {}, 'revision': None, 'at': 0.0}
 
@@ -5259,7 +5273,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
         return block
 
     def usage_panel():
-        """The Codex 사용량 card on 실행: the header chip, spelled out.
+        """The 사용량 card on 실행: the header chip, spelled out.
 
         The chip in the band is one number and a tooltip; this is where the two windows,
         the reset clock and the plan are written down, because a tooltip is not something
@@ -5273,7 +5287,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
 
         async def again():
             if meter.read is None:
-                toast('이 환경에서는 Codex 사용량을 확인할 수 없어요', mark='fail')
+                toast('이 환경에서는 사용량을 확인할 수 없어요', mark='fail')
                 return
             say('확인하는 중이에요…')
             # look(), not watch(): a button press is the one read that must not be
@@ -5300,10 +5314,11 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
         def block():
             view = meter.view(analysed=analysed_now())
             if meter.read is None:
-                empty('이 환경에서는 Codex 사용량을 확인할 수 없어요.')
+                empty('이 환경에서는 사용량을 확인할 수 없어요.')
                 return
             if not view['known']:
-                empty('아직 사용량을 읽지 못했어요. 아래 버튼으로 확인해 주세요.')
+                empty(CLAUDE_USAGE_EMPTY if engine_of(config) == CLAUDE
+                      else '아직 사용량을 읽지 못했어요. 아래 버튼으로 확인해 주세요.')
             else:
                 tone = USAGE_TONES.get(view['level'], MUTED)
                 with ui.element('div').classes('ma-row').style('border:none;padding:0'):
@@ -7289,8 +7304,8 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
         def thread():
             lines = list(store(directory).chat(account, state['room'])) if account else []
             if not lines:
-                empty('질문을 입력하면 Codex가 답합니다. 답변은 한 번에 하나씩 오고, '
-                      '분석이 돌고 있으면 그 뒤에 처리됩니다.')
+                empty(f'질문을 입력하면 {engine_name(config)}가 답해요. 답변은 한 번에 '
+                      '하나씩 오고, 분석이 돌고 있으면 그 뒤에 처리돼요.')
             for role, text, at in lines:
                 mine = role == 'user'
                 # The question goes in as text, which nicegui escapes; only the answer
@@ -7303,7 +7318,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                 # a ticket, a memo — and selecting rendered HTML by hand takes the
                 # bullets and the code block with it.
                 with ui.element('div').classes('ma-said'):
-                    ui.chat_message([rich_text(text)], name='Codex', sent=False,
+                    ui.chat_message([rich_text(text)], name=engine_name(config), sent=False,
                                     stamp=line_text(at, '')[:14], text_html=True)
                     ui.button(icon='content_copy',
                               on_click=lambda answer=text: copy(answer)) \
@@ -7312,7 +7327,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             if busy['now']:
                 # The dots are the whole message: the composer is already disabled, and
                 # the page says out loud that an answer takes a while.
-                with ui.chat_message(name='Codex', sent=False):
+                with ui.chat_message(name=engine_name(config), sent=False):
                     with ui.element('div').classes('ma-wait'):
                         ui.spinner(type='dots', size='sm')
 
@@ -7492,8 +7507,9 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                         rooms()
                 with card().classes('ma-thread'):
                     head()
-                    ui.label('메일 화면에서 넘어오면 그 메일 내용을 함께 봅니다. 주의: 메일 본문이 '
-                             '로그인한 Codex 계정으로 전송되며, 대화는 이 PC에만 저장됩니다.') \
+                    ui.label('메일 화면에서 넘어오면 그 메일 내용을 함께 봐요. 메일 본문이 '
+                             f'로그인한 {engine_name(config)} 계정으로 보내지고, 대화는 '
+                             '이 PC에만 저장돼요.') \
                         .classes('ma-lede').style('margin-bottom:12px')
                     area = ui.scroll_area().classes('ma-chat')
                     with area:
@@ -8083,16 +8099,21 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             body.refresh()
 
         def codex_login():
+            name = engine_name(config)
             if not services:
-                toast('이 환경에서는 Codex 로그인을 열 수 없어요', mark='fail')
+                toast(f'이 환경에서는 {name} 로그인을 열 수 없어요', mark='fail')
                 return
             try:
-                subprocess.Popen(services['codex_command']() + ['login'],
-                                 env=services['codex_environment'](),
+                if services.get('login_command'):
+                    command, env = services['login_command'](config)
+                else:
+                    command = services['codex_command']() + ['login']
+                    env = services['codex_environment']()
+                subprocess.Popen(command, env=env,
                                  creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
-                hub.log('Codex 로그인 창을 열었어요. 로그인한 뒤에 상태를 다시 확인해 주세요.')
+                hub.log(f'{name} 로그인 창을 열었어요. 로그인한 뒤에 상태를 다시 확인해 주세요.')
             except Exception as exc:
-                toast(f'Codex 로그인을 열지 못했어요 · {exc}', mark='fail')
+                toast(f'{name} 로그인을 열지 못했어요 · {exc}', mark='fail')
 
         with page_shell('/run'):
             with card().style('padding:12px 14px;margin-bottom:14px'):
@@ -8106,7 +8127,8 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                         .props('flat dense no-caps text-color=secondary')
                     ui.button('연결 테스트', icon='lan', on_click=test) \
                         .props('flat dense no-caps text-color=secondary')
-                    ui.button('Codex 로그인', icon='terminal', on_click=codex_login) \
+                    ui.button(f'{engine_name(config)} 로그인', icon='terminal',
+                              on_click=codex_login) \
                         .props('flat dense no-caps text-color=secondary')
                     ui.space()
                     ui.button('엑셀 열기', icon='table_view',
@@ -8117,7 +8139,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                         .props('flat dense no-caps text-color=secondary')
             body()
             with grid(minimum=300).style('margin-top:14px'):
-                with card('Codex 사용량', 'speed'):
+                with card('사용량', 'speed'):
                     usage_panel()
                 with card('업데이트', 'system_update_alt'):
                     update_panel()
@@ -8135,20 +8157,31 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
         # values의 키를 그대로 통과시키므로 저장은 같은 '저장' 단추가 한다.
         values['notify'] = '1' if notify_enabled(config) else ''
         values['skip_bulk'] = '1' if skip_bulk(config) else ''
+        values['engine'] = engine_of(config)
+        values['claude_model'] = str(config.get('claude_model', '') or '')
         inputs, notes = {}, {}
         # 진단 used to be a page of its own. It is two buttons and a result list that
         # nobody opens until something is already wrong, and everything it asks about —
         # the account, the password, the Codex login — is set on this page.
         found = {'steps': [], 'codex': None}
         # Codex's own list, read fresh: the slugs an account may use turn over, and a
-        # radio button naming a retired one fails every analysis.
-        models = read_models()
-        rows = model_rows(models, values['model'])
+        # radio button naming a retired one fails every analysis. Claude's are aliases.
+        offer = {}
+
+        def offered():
+            """(models, rows) for the engine the toggle is holding right now."""
+            engine = values['engine']
+            if engine not in offer:
+                offer[engine] = engine_models(engine)
+            models = offer[engine]
+            return models, model_rows(models, values[model_key(engine)], engine)
 
         def validate():
             errors = field_errors(values)
             for key, note in notes.items():
-                message = errors.get(key, '')
+                # The one model note speaks for whichever engine's key is on screen.
+                wanted = model_key(values['engine']) if key == 'model' else key
+                message = errors.get(wanted, '')
                 note.set_text(message)
                 note.style(f"color:{css_color(URGENT)};font-size:11px"
                            if message else f'color:{MUTED};font-size:11px')
@@ -8220,11 +8253,11 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                                           'min-width:118px')
                     ui.label(detail).classes('ma-meta__item').style('overflow-wrap:anywhere')
             if found['codex']:
-                state, detail = found['codex']
+                name, state, detail = found['codex']
                 with ui.element('div').classes('ma-row'):
                     ui.icon('terminal').style(f'color:{MUTED};font-size:17px')
-                    ui.label('Codex').style(f'color:{INK};font-size:13px;font-weight:600;'
-                                            'min-width:118px')
+                    ui.label(name).style(f'color:{INK};font-size:13px;font-weight:600;'
+                                         'min-width:118px')
                     ui.label(f'{state} — {detail}').classes('ma-meta__item') \
                         .style('overflow-wrap:anywhere')
 
@@ -8246,14 +8279,22 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             if not services:
                 toast('이 환경에서는 점검할 수 없어요', mark='fail')
                 return
-            toast('Codex 상태를 확인하는 중이에요…', mark='wait')
-            found['codex'] = await nicerun.io_bound(services['login_state'])
+            # The saved engine, not the toggle: the check answers for what the worker
+            # will actually run, and an unsaved toggle is not that yet.
+            name = engine_name(config)
+            toast(f'{name} 상태를 확인하는 중이에요…', mark='wait')
+            found['codex'] = (name, *await nicerun.io_bound(services['login_state'], config))
             report_block.refresh()
 
         def choose(value):
-            """The dropdown is the whole answer now: whatever it holds is a Codex slug."""
-            values['model'] = str(value or '')
+            """The dropdown is the whole answer now: whatever it holds is that engine's model."""
+            values[model_key(values['engine'])] = str(value or '')
             model_note.refresh()
+            validate()
+
+        def switch_engine(value):
+            values['engine'] = value if value in ENGINES else 'codex'
+            picker.refresh()
             validate()
 
         with page_shell('/settings'):
@@ -8290,19 +8331,39 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     ui.button('저장', icon='save', on_click=save) \
                         .props('unelevated dense no-caps').style('margin-top:4px')
 
-                with card('Codex 모델', 'smart_toy'):
-                    ui.label('메일 분석과 상담에 쓸 모델이에요. 목록은 Codex CLI가 이 PC에 '
-                             '저장해 둔, 지금 계정으로 쓸 수 있는 모델이에요.') \
+                with card('AI 엔진', 'smart_toy'):
+                    ui.label('메일 분석·상담·브리핑을 맡길 AI예요. 고른 쪽 CLI에 로그인돼 '
+                             '있어야 하고, 저장하면 다음 분석부터 바뀌어요.') \
                         .classes('ma-lede').style('margin-bottom:10px')
-                    if not models:
-                        with ui.element('div').classes('ma-alert').style('margin-bottom:10px'):
-                            ui.icon('info_outline').style('font-size:16px')
-                            ui.label(NO_MODELS).style('font-size:12px')
-                    ui.select({row['value']: model_option(row) for row in rows},
-                              value=values['model'],
-                              on_change=lambda event: choose(event.value)) \
-                        .props('dense outlined options-dense') \
-                        .classes('w-full ma-select')
+                    ui.toggle(dict(ENGINES), value=values['engine'],
+                              on_change=lambda event: switch_engine(event.value)) \
+                        .props('no-caps dense unelevated toggle-color=primary').classes('ma-seg') \
+                        .style('margin-bottom:12px')
+
+                    @ui.refreshable
+                    def picker():
+                        """The model list for the engine the toggle holds. Rebuilt on a switch:
+                        the two engines have nothing in common to keep."""
+                        models, rows = offered()
+                        engine = values['engine']
+                        if engine == CLAUDE:
+                            hint = ('Claude Code의 모델 별칭이에요. 별칭은 늘 그 계열의 최신 '
+                                    '모델을 가리켜요.')
+                        else:
+                            hint = ('목록은 Codex CLI가 이 PC에 저장해 둔, 지금 계정으로 쓸 수 '
+                                    '있는 모델이에요.')
+                        ui.label(hint).classes('ma-meta__item').style('margin:0 0 8px 2px')
+                        if engine != CLAUDE and not models:
+                            with ui.element('div').classes('ma-alert') \
+                                    .style('margin-bottom:10px'):
+                                ui.icon('info_outline').style('font-size:16px')
+                                ui.label(NO_MODELS).style('font-size:12px')
+                        ui.select({row['value']: model_option(row) for row in rows},
+                                  value=values[model_key(engine)],
+                                  on_change=lambda event: choose(event.value)) \
+                            .props('dense outlined options-dense') \
+                            .classes('w-full ma-select')
+                        model_note()
 
                     @ui.refreshable
                     def model_note():
@@ -8313,8 +8374,9 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                         choosing for, and accenting both would accent neither — the same
                         arithmetic 분석 결과 spends its accent by.
                         """
-                        row = next((item for item in rows
-                                    if item['value'] == values['model']), rows[0])
+                        _, rows = offered()
+                        current = values[model_key(values['engine'])]
+                        row = next((item for item in rows if item['value'] == current), rows[0])
                         cost = COST_TONES.get(row['cost'], SUBTLE)
                         with ui.element('div').classes('ma-sunken') \
                                 .style('margin-top:10px;padding:10px 12px'):
@@ -8335,10 +8397,10 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                             ui.label(RECOMMEND_WHY).classes('ma-meta__item') \
                                 .style('margin:6px 0 0 2px')
                         if row['power'] or row['cost']:
-                            ui.label(GRADE_NOTE).classes('ma-meta__item') \
+                            ui.label(grade_note(values['engine'])).classes('ma-meta__item') \
                                 .style('margin:6px 0 0 2px')
 
-                    model_note()
+                    picker()
                     notes['model'] = ui.label('').classes('ma-meta__item') \
                         .style('margin:2px 0 0 2px')
                     ui.button('저장', icon='save', on_click=save) \
@@ -8367,7 +8429,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                                                  'margin-bottom:4px'):
                         ui.button('메일 연결 점검', icon='lan', on_click=check_mail) \
                             .props('outline dense no-caps')
-                        ui.button('Codex 상태 점검', icon='terminal', on_click=check_codex) \
+                        ui.button('AI 엔진 점검', icon='terminal', on_click=check_codex) \
                             .props('outline dense no-caps')
                     report_block()
 
@@ -8382,7 +8444,8 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                             ui.label(label).classes('ma-meta__item').style('min-width:92px')
                             ui.label(value).style(f'color:{SUBTLE};font-size:12px;'
                                                   'overflow-wrap:anywhere')
-                    ui.label('메일 본문은 분석을 위해 로그인한 Codex 계정으로 전송됩니다.') \
+                    ui.label('메일 본문은 분석을 위해 설정에서 고른 AI 엔진의 로그인한 '
+                             '계정으로 보내져요.') \
                         .classes('ma-lede').style('margin:10px 0 0')
             validate()
 

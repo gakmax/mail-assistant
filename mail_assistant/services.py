@@ -16,12 +16,14 @@ from pathlib import Path
 from . import __version__
 from .core import NO_SUBJECT, account_key, parse_mail
 from .money import KINDS as MONEY_KINDS, CURRENCY_CODES as MONEY_CURRENCIES
+from .settings import CLAUDE, CODEX, engine_of
+from .usage import claude_payload
 
 ERROR_NOT_FOUND = 1168      # winerror from CredRead when the credential is absent
 LAMP_WAIT = 2               # the indicator asks, it does not queue
-# One Codex process at a time. Analysis, the login check and anything added later
-# share one account and one usage quota, and a 240s analysis must not be started
-# twice over because two screens asked at once.
+# One model process at a time, whichever engine runs it. Analysis, the login check and
+# anything added later share one account and one usage quota, and a 240s analysis must
+# not be started twice over because two screens asked at once.
 CODEX_LOCK = threading.BoundedSemaphore(1)
 
 
@@ -45,7 +47,7 @@ def codex_slot(timeout=None):
     if timeout is None:
         CODEX_LOCK.acquire()
     elif not CODEX_LOCK.acquire(timeout=timeout):
-        raise CodexBusy('Codex가 다른 작업을 처리하는 중이에요. 잠시 후 다시 시도해 주세요.')
+        raise CodexBusy('AI가 다른 작업을 처리하는 중이에요. 잠시 후 다시 시도해 주세요.')
     try:
         yield
     finally:
@@ -60,6 +62,18 @@ def codex_slot(timeout=None):
 # 타임아웃에 걸릴 수 있다 — 타임아웃은 재시도 경로이고 그것은 전체 백오프다.
 EFFORT_READ = 'low'         # 이미 분석된 것을 다시 쓰거나, 기계적으로 옮기는 일
 EFFORT_THINK = 'medium'     # 원문을 처음 읽고 판단해야 하는 일
+
+
+def model_json(prefix, prompt, payload, shape, failure, config=None, timeout=None,
+               effort=EFFORT_THINK):
+    """The one model call every feature makes; config['engine'] picks who answers.
+
+    Analysis, 상담, the briefing, 초안 and 번역 never learn which engine ran: both
+    backends take the same prompt, the same schema and the same slot, and both raise
+    `failure` — never the engine's own output — when they do not get an answer.
+    """
+    run = claude_json if engine_of(config) == CLAUDE else codex_json
+    return run(prefix, prompt, payload, shape, failure, config, timeout, effort)
 
 
 def codex_json(prefix, prompt, payload, shape, failure, config=None, timeout=None,
@@ -99,6 +113,189 @@ def codex_json(prefix, prompt, payload, shape, failure, config=None, timeout=Non
         data = json.loads(output.read_text(encoding='utf-8'))
         validate(data, shape)
         return data
+
+
+# Claude Code -------------------------------------------------------------
+# `claude -p` 를 Codex exec 와 같은 자리에 세우는 플래그들. 각각이 막는 것이 있다.
+# --safe-mode: 이 PC 사용자의 CLAUDE.md·플러그인·훅·MCP·스킬이 메일 분석 호출에
+#   끼어들지 않게 한다. --bare 가 더 짧지만 구독(OAuth) 로그인을 거부하므로 쓸 수 없다.
+# --tools "": 도구가 하나도 없다(남는 것은 --json-schema 가 주는 StructuredOutput 뿐).
+#   Codex 의 read-only 샌드박스 + shell_tool=false 에 해당한다.
+# --no-session-persistence: 세션 파일을 쓰지 않는다 — Codex 의 --ephemeral 과 같은 이유로,
+#   남기면 메일 본문이 ~/.claude 아래 디스크에 남는다.
+# --system-prompt: Claude Code 의 기본 시스템 프롬프트(코딩 에이전트의 것)를 바꾼다.
+#   고정 비용이 Codex 의 ~15,500 토큰에서 ~1,150 토큰으로 내려가는 것이 이 줄이다.
+# --output-format stream-json: 결과와 함께 rate_limit_event 가 온다. 'json' 한 덩어리에는
+#   그것이 없고, 사용량을 아는 길은 이것뿐이다.
+CLAUDE_SYSTEM = ('당신은 메일 업무 도우미 앱의 분석 엔진입니다. 도구를 사용하지 마세요. '
+                 '사용자 메시지의 지시에 따라, 주어진 JSON 스키마에 맞는 결과만 반환하세요.')
+# 프로세스 시간 한도. Codex 와 같은 240초 — 넘으면 재시도 경로이고, 그것은 전체 백오프다.
+CLAUDE_TIMEOUT = 240
+# The last rate-limit reading a Claude call carried home, and the plan `claude auth
+# status` named. Written by whichever thread ran the call, read by the 사용량 meter.
+CLAUDE_SEEN = {'info': None, 'at': 0.0, 'plan': ''}
+CLAUDE_SEEN_LOCK = threading.Lock()
+
+
+def claude_command():
+    """`claude` on PATH, or where the native installer puts it when PATH has not caught up."""
+    executable = shutil.which('claude')
+    if not executable:
+        for name in ('claude.exe', 'claude'):
+            candidate = Path.home() / '.local' / 'bin' / name
+            if candidate.is_file():
+                executable = str(candidate)
+                break
+    if not executable:
+        raise RuntimeError('Claude Code가 없어요. 설치 가이드대로 설치한 뒤 다시 실행해 주세요.')
+    if executable.lower().endswith(('.cmd', '.bat')):
+        # Invoke the npm JS entry with node, never interpolate mail into cmd.exe.
+        entry = Path(executable).parent / 'node_modules/@anthropic-ai/claude-code/cli.js'
+        node = shutil.which('node')
+        if not entry.exists() or not node:
+            raise RuntimeError('npm 전역 설치 Claude Code를 찾지 못했어요. '
+                               '가이드대로 Claude Code를 다시 설치해 주세요.')
+        return [node, str(entry)]
+    return [executable]
+
+
+def claude_environment():
+    """The subscription login, never an API key that happens to be in the environment.
+
+    The same rule codex_environment() keeps: an ANTHROPIC_API_KEY left over from some
+    other tool would quietly bill that key instead of the account the user logged in
+    with. CLAUDECODE is the CLI's own marker that it is running inside a session, which
+    is true of a developer running this app from Claude Code and of nobody else.
+    """
+    env = os.environ.copy()
+    for key in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDECODE',
+                'CLAUDE_CODE_ENTRYPOINT'):
+        env.pop(key, None)
+    return env
+
+
+def claude_events(text):
+    """Every JSON line of a stream-json run; a line that will not parse is passed over."""
+    found = []
+    for line in (text or '').splitlines():
+        line = line.strip()
+        if not line.startswith('{'):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            found.append(event)
+    return found
+
+
+def remember_limits(events, at=None):
+    """Keep the run's rate-limit reading. The last event wins: it is the freshest."""
+    info = None
+    for event in events:
+        if event.get('type') == 'rate_limit_event' and isinstance(event.get('rate_limit_info'), dict):
+            info = event['rate_limit_info']
+    if info is not None:
+        with CLAUDE_SEEN_LOCK:
+            CLAUDE_SEEN.update(info=info, at=time.time() if at is None else float(at))
+    return info
+
+
+def claude_answer(events):
+    """The schema-shaped answer of a run, or None. Never the run's text, which may be mail."""
+    for event in reversed(events):
+        if event.get('type') != 'result':
+            continue
+        if event.get('is_error') or event.get('subtype') != 'success':
+            return None
+        answer = event.get('structured_output')
+        return answer if isinstance(answer, dict) else None
+    return None
+
+
+def claude_json(prefix, prompt, payload, shape, failure, config=None, timeout=None,
+                effort=EFFORT_THINK):
+    """codex_json()'s twin for `claude -p`: same slot, same timeout, same silence on failure."""
+    from jsonschema import validate
+    config = config or {}
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+        command = claude_command() + [
+            '-p', '--safe-mode', '--tools', '', '--strict-mcp-config',
+            '--disable-slash-commands', '--no-session-persistence',
+            '--system-prompt', CLAUDE_SYSTEM, '--effort', effort,
+            '--output-format', 'stream-json', '--verbose',
+            '--json-schema', json.dumps(shape, ensure_ascii=False),
+        ]
+        if config.get('claude_model'):
+            command += ['--model', config['claude_model']]
+        with codex_slot(timeout):
+            # cwd is an empty folder of its own, so there is no project for the CLI to
+            # find a CLAUDE.md in even if safe mode ever stopped covering that.
+            result = subprocess.run(
+                command, input=prompt + json.dumps(payload, ensure_ascii=False),
+                capture_output=True, text=True, encoding='utf-8', errors='replace',
+                timeout=CLAUDE_TIMEOUT, env=claude_environment(), cwd=directory,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    events = claude_events(result.stdout)
+    # Before the verdict: a run refused for quota is exactly the one whose reading the
+    # 사용량 chip most needs to show.
+    remember_limits(events)
+    data = claude_answer(events)
+    if result.returncode or data is None:
+        # Never persist stdout/stderr: they may carry the mail's own content.
+        raise RuntimeError(failure)
+    validate(data, shape)
+    return data
+
+
+def claude_usage():
+    """The last reading a Claude call carried home, in snapshot()'s shape. {} before any.
+
+    There is nothing to ask: unlike Codex's app-server, the CLI reports quota only as
+    a by-product of a turn, and a turn spent asking would cost the quota it measures.
+    """
+    with CLAUDE_SEEN_LOCK:
+        info, at, plan = CLAUDE_SEEN['info'], CLAUDE_SEEN['at'], CLAUDE_SEEN['plan']
+    return claude_payload(info, at or None, plan)
+
+
+def model_usage(config):
+    """사용량 for whichever engine is chosen now. Codex asks; Claude remembers."""
+    return claude_usage() if engine_of(config) == CLAUDE else codex_usage()
+
+
+def usage_mark(config):
+    """What moves the 사용량 meter off its interval: the engine, and a fresh Claude reading."""
+    if engine_of(config) == CLAUDE:
+        with CLAUDE_SEEN_LOCK:
+            return (CLAUDE, CLAUDE_SEEN['at'])
+    return (CODEX, 0.0)
+
+
+def claude_status():
+    """`claude auth status`, parsed. Raises RuntimeError with the sentence a user acts on."""
+    result = subprocess.run(claude_command() + ['auth', 'status'], capture_output=True,
+                            text=True, encoding='utf-8', errors='replace', timeout=30,
+                            env=claude_environment(),
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        status = json.loads(result.stdout or '{}')
+    except ValueError:
+        status = {}
+    if not isinstance(status, dict) or not status.get('loggedIn'):
+        raise RuntimeError('Claude Code에 로그인해 주세요. 터미널에서 claude auth login을 '
+                           '실행하면 돼요.')
+    with CLAUDE_SEEN_LOCK:
+        CLAUDE_SEEN['plan'] = str(status.get('subscriptionType') or '')
+    return status
+
+
+def login_command(config):
+    """The command that opens the chosen engine's own login, for the 로그인 button."""
+    if engine_of(config) == CLAUDE:
+        return claude_command() + ['auth', 'login'], claude_environment()
+    return codex_command() + ['login'], codex_environment()
 
 
 def schema():
@@ -152,8 +349,8 @@ def chat_reply(question, history=(), mail=None, config=None, timeout=None):
         'mail': mail or {},
     }
     # 원문을 처음 읽고 답해야 하고, 물어본 사람이 화면 앞에서 기다린다.
-    return codex_json('mail-chat-', CHAT_PROMPT, payload, chat_schema(),
-                      'Codex 응답을 받지 못했어요. 로그인·사용량 한도·네트워크를 확인해 주세요.',
+    return model_json('mail-chat-', CHAT_PROMPT, payload, chat_schema(),
+                      'AI 응답을 받지 못했어요. 로그인·사용량 한도·네트워크를 확인해 주세요.',
                       config, timeout, EFFORT_THINK)['reply']
 
 
@@ -279,10 +476,10 @@ def connection_steps(config, password, factory=poplib.POP3_SSL, resolve=None):
     return steps
 
 
-def login_state():
-    """('연결됨'|'로그인 필요'|'확인 실패'|'확인 중', 설명) for the Codex indicator."""
+def login_state(config=None):
+    """('연결됨'|'로그인 필요'|'확인 실패'|'확인 중', 설명) for the engine indicator."""
     try:
-        check_login(timeout=LAMP_WAIT)
+        check_login(timeout=LAMP_WAIT, config=config)
     # Before RuntimeError: CodexBusy is one, and 'busy' is not 'not logged in'.
     except CodexBusy as exc:
         return '확인 중', str(exc)
@@ -290,6 +487,8 @@ def login_state():
         return '로그인 필요', str(exc)
     except Exception as exc:
         return '확인 실패', f'{type(exc).__name__}: {exc}'
+    if engine_of(config) == CLAUDE:
+        return '연결됨', 'Claude Code에 Claude 계정으로 로그인돼 있어요.'
     return '연결됨', 'Codex에 ChatGPT 계정으로 로그인돼 있어요.'
 
 
@@ -314,8 +513,12 @@ def codex_environment():
     return env
 
 
-def check_login(timeout=None):
-    """timeout is how long to wait for the Codex slot, not for the process."""
+def check_login(timeout=None, config=None):
+    """timeout is how long to wait for the slot, not for the process."""
+    if engine_of(config) == CLAUDE:
+        with codex_slot(timeout):
+            claude_status()
+        return
     with codex_slot(timeout):
         result = subprocess.run(codex_command() + ['login', 'status'], capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=30,
@@ -453,7 +656,7 @@ def briefing(payload, config=None, timeout=None):
     """
     # 입력이 이미 analyze()가 값을 치른 요약과 집계다. 여기서 다시 깊이 생각할 것이 없고,
     # 이 호출은 아침 아홉 시에 읽지 않은 메일의 줄 앞에서 슬롯을 최대 240초 잡는다.
-    return codex_json('mail-briefing-', BRIEF_PROMPT, payload, briefing_schema(),
+    return model_json('mail-briefing-', BRIEF_PROMPT, payload, briefing_schema(),
                       '브리핑을 만들지 못했어요. 로그인·사용량 한도·네트워크를 확인해 주세요.',
                       config, timeout, EFFORT_READ)
 
@@ -519,7 +722,7 @@ mails의 각 항목을 서로 독립적으로 분석하세요. 한 메일의 날
 각 항목의 thread는 그 항목 자신의 앞선 대화입니다. 다른 mail_id에 쓰지 마세요.
 results에는 mails에 있는 mail_id를 그대로 넣고, 받은 메일을 하나도 빠뜨리지 마세요.
 '''
-ANALYSIS_FAILED = 'Codex 분석 실패: 로그인·사용량 한도·네트워크를 확인해 주세요.'
+ANALYSIS_FAILED = 'AI 분석 실패: 로그인·사용량 한도·네트워크를 확인해 주세요.'
 
 
 def squeeze_body(text):
@@ -616,7 +819,7 @@ def analyze_one(sent, config=None, timeout=None):
               + ANALYSIS_RULES + '이메일 자료:\n')
     # 이 앱에서 가장 판단이 필요한 호출이다: 상대 날짜를 Date 헤더 기준으로 풀고, 인용된
     # 끝난 일정과 지금 요청을 가른다. 틀린 마감은 달력과 엑셀 일정 시트까지 흘러간다.
-    data = codex_json('mail-analysis-', prompt, sent, schema(), ANALYSIS_FAILED,
+    data = model_json('mail-analysis-', prompt, sent, schema(), ANALYSIS_FAILED,
                       config, timeout, EFFORT_THINK)
     check_dates(data)
     return data
@@ -648,7 +851,7 @@ def analyze_many(items, config=None, timeout=None):
     clipped = any(sent.get('clipped') for _, sent in items)
     prompt = ((CLIP_NOTE if clipped else '') + BATCH_PROMPT
               + ANALYSIS_RULES + '이메일 자료:\n')
-    data = codex_json('mail-analysis-', prompt, payload, batch_schema(), ANALYSIS_FAILED,
+    data = model_json('mail-analysis-', prompt, payload, batch_schema(), ANALYSIS_FAILED,
                       config, timeout, EFFORT_THINK)
     wanted = {ident for ident, _ in items}
     found = {}
@@ -751,7 +954,7 @@ def draft(mail, tone='', way='', config=None, timeout=None):
     payload['tone'] = '' if tone in ('', DRAFT_TONE_FREE) else f'{tone} 씁니다.'
     payload['way'] = '' if way in ('', DRAFT_WAY_FREE) else DRAFT_WAY_ASKS.get(way, '')
     # 사람이 그대로 보낼 글이고, 거절이나 일정 조율은 이유와 대안을 들어야 한다.
-    data = codex_json('mail-draft-', DRAFT_PROMPT, payload, draft_schema(),
+    data = model_json('mail-draft-', DRAFT_PROMPT, payload, draft_schema(),
                       '초안을 만들지 못했어요. 로그인·사용량 한도·네트워크를 확인해 주세요.',
                       config, timeout, EFFORT_THINK)
     return data['subject'], data['draft']
@@ -777,7 +980,7 @@ def translate(text, subject='', config=None, timeout=None):
         raise RuntimeError(f'본문이 {TRANSLATE_LIMIT:,}자를 초과해 번역할 수 없어요. '
                            '상담 화면에서 필요한 부분만 물어봐 주세요.')
     # 옮기는 일이지 판단하는 일이 아니다.
-    data = codex_json('mail-translate-', TRANSLATE_PROMPT,
+    data = model_json('mail-translate-', TRANSLATE_PROMPT,
                       {'subject': str(subject or ''), 'body': body}, translate_schema(),
                       '번역하지 못했어요. 로그인·사용량 한도·네트워크를 확인해 주세요.',
                       config, timeout, EFFORT_READ)

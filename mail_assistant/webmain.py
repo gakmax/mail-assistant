@@ -78,7 +78,9 @@ def main(argv=()):
                 'delete_password': helpers.delete_password,
                 'codex_command': helpers.codex_command,
                 'codex_environment': helpers.codex_environment,
-                'codex_usage': helpers.codex_usage}
+                'codex_usage': helpers.codex_usage,
+                'model_usage': helpers.model_usage, 'usage_mark': helpers.usage_mark,
+                'login_command': helpers.login_command}
     can_start, handle = claim_worker()
     if not can_start:
         print('메일 도우미 창이 이미 실행 중이에요. 화면은 열지만 여기서 수집을 시작할 수는 '
