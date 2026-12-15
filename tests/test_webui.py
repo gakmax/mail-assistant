@@ -19,6 +19,7 @@ from mail_assistant.dashboard import CATEGORIES, PRIORITIES
 from mail_assistant.settings import (GRADES, model_choices, model_rows,
                                      recommended_slug)
 from mail_assistant.style import TDS_GREEN_500, URGENT, css_color
+from mail_assistant.theme import resolve
 from mail_assistant.usage import (CALM as USAGE_CALM, FULL as USAGE_FULL,
                                   WARN as USAGE_WARN, snapshot as usage_snapshot,
                                   view as usage_view)
@@ -215,7 +216,8 @@ class TagCellTests(unittest.TestCase):
         self.assertIn('v-if="props.value"', tag_cell({}))
 
     def test_the_wash_comes_from_the_tone(self):
-        self.assertEqual(soft_of('#123456'), '#1234561a')
+        self.assertEqual(soft_of('#123456'), 'color-mix(in srgb, #123456 10%, transparent)')
+        self.assertIn('var(--urgent)', soft_of('var(--urgent)'))
 
 
 class CardRowTests(unittest.TestCase):
@@ -2027,7 +2029,8 @@ class PaletteTests(unittest.TestCase):
 
     def test_colours_are_css_hex(self):
         for value in list(STATUS.values()) + list(CARD_TONES.values()):
-            self.assertRegex(value, r'^#[0-9a-fA-F]{6}$')
+            for mode in ('light', 'dark'):
+                self.assertRegex(resolve(value, mode), r'^#[0-9a-fA-F]{6}$')
 
 
 class RadiusLadderTests(unittest.TestCase):
@@ -2346,7 +2349,9 @@ class ToastTests(unittest.TestCase):
         토스트만 제자리에 남으므로 --ink 로 묻는다.
         """
         surface = THEME.split('.ma-toast {', 1)[1].split('}', 1)[0]
-        self.assertIn('background:var(--ink)', surface)
+        # --inverse, not --ink: in the dark theme ink is the light colour, and a
+        # light toast with white text on it is no toast at all.
+        self.assertIn('background:var(--inverse)', surface)
         self.assertIn('border-radius:var(--r-l)', surface)
         self.assertIn('box-shadow:var(--shadow-toast)', surface)
         for mark in TOAST_MARKS:
@@ -2606,7 +2611,7 @@ class BarStatusTests(unittest.TestCase):
 
     def test_every_tone_is_css_hex(self):
         for state in (None, {'running': True}, {'running': False}, {'stopping': True}):
-            self.assertRegex(bar_status(state)['tone'], r'^#[0-9a-fA-F]{6}$')
+            self.assertRegex(resolve(bar_status(state)['tone']), r'^#[0-9a-fA-F]{6}$')
 
 
 class UpdatePillTests(unittest.TestCase):
@@ -2641,7 +2646,7 @@ class UsageChipTests(unittest.TestCase):
         spent = usage_chip(usage_view(usage_snapshot(
             {'rateLimits': {'primary': {'usedPercent': 100},
                             'rateLimitReachedType': 'rate_limit_reached'}})))
-        self.assertEqual(spent['tone'], css_color(URGENT))
+        self.assertEqual(spent['tone'], 'var(--urgent)')
         self.assertEqual(spent['text'], 'Codex 한도 도달')
 
     def test_every_level_the_meter_can_report_has_a_colour(self):
@@ -3502,9 +3507,15 @@ class NoteShapeTests(unittest.TestCase):
         for key, name, ground, edge in NOTE_COLORS:
             with self.subTest(key):
                 self.assertTrue(name)
-                self.assertRegex(ground, r'^#[0-9a-f]{6}$')
-                self.assertRegex(edge, r'^#[0-9a-f]{6}$')
-                self.assertLess(int(edge[1:], 16), int(ground[1:], 16))
+                for mode in ('light', 'dark'):
+                    shown, rim = resolve(ground, mode).lower(), resolve(edge, mode).lower()
+                    self.assertRegex(shown, r'^#[0-9a-f]{6}$')
+                    self.assertRegex(rim, r'^#[0-9a-f]{6}$')
+                    # Light: the edge is the darker; dark: the edge is the lighter.
+                    if mode == 'light':
+                        self.assertLess(int(rim[1:], 16), int(shown[1:], 16))
+                    else:
+                        self.assertGreater(int(rim[1:], 16), int(shown[1:], 16))
 
     def test_a_view_carries_the_paper_and_the_mail_it_belongs_to(self):
         view = note_views([note(1, mail_id='abc')], {'abc': '견적 요청'})[0]
@@ -4104,7 +4115,7 @@ class TrendRampTests(unittest.TestCase):
 
     def ramp(self):
         """수집 → 반영 순서의 세 단계. 그 순서가 곧 검사 대상이다."""
-        return [TREND_TONES[key] for key, _ in TREND_LABELS]
+        return [resolve(TREND_TONES[key]) for key, _ in TREND_LABELS]
 
     def test_the_ramp_reads_light_to_dark(self):
         """짙어지는 쪽이 파이프라인의 끝이다. 순서가 뒤집히면 색이 거짓말을 한다."""
@@ -4133,7 +4144,7 @@ class TrendRampTests(unittest.TestCase):
     def test_no_step_is_the_status_green_it_replaced(self):
         """초록은 이 앱에서 '됐다'이고, 옆 카드의 완료 태그가 이미 그 색이다."""
         for tone in self.ramp():
-            self.assertNotEqual(tone.lower(), css_color(TDS_GREEN_500).lower())
+            self.assertNotEqual(resolve(tone).lower(), css_color(TDS_GREEN_500).lower())
 
     def test_the_wash_gives_way_as_the_step_darkens(self):
         """한 색조라 면이 겹치면 정보가 아니라 그냥 짙어진다 — 셋 다 같은 값이면

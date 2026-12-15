@@ -40,8 +40,10 @@ from .settings import (CLAUDE, DEFAULTS, ENGINES, FIELDS, NO_MODELS, RECOMMEND_W
                        model_key, model_label, model_rows, normalize)
 from .style import (CALM, LINK, NEUTRAL, SOON, TDS_BLUE_50, TDS_BLUE_300, TDS_BLUE_600,
                     TDS_GREEN_500, TDS_GREY_50,
-                    TDS_GREY_100, TDS_GREY_150, TDS_GREY_200, TDS_GREY_700, TDS_GREY_900,
-                    URGENT, css_color)
+                    TDS_GREY_100, TDS_GREY_150, TDS_GREY_200, TDS_GREY_900,
+                    URGENT, css_color as hex_color)
+from .theme import (ACCENT_KEY, ACCENTS, DEFAULT_ACCENT, DEFAULT_MODE, MODES, THEME_BOOT,
+                    THEME_KEY, chart_colors, theme_css, var)
 # WAITING renamed: core.WAITING is 답장 대기, and the later import would win silently.
 from .login import (INSTALL, MISSING, NEEDS_LOGIN, READY, WAITING as LOGIN_WAITING, Login,
                     auto_engine, status_view)
@@ -51,20 +53,38 @@ from .usage import (CALM as USAGE_CALM, CAPACITY_TIP, FULL as USAGE_FULL,
 # beat's interval can be shared with app.py without either importing a toolkit.
 from .update import WATCH_SECONDS
 
-SERIES = css_color(LINK)      # one hue: every count bar measures the same thing
-# The names are roles and the values are TDS's. Nothing here picks a colour: every
-# one of them resolves through style.py, which is the only place a hex lives.
-INK = css_color(TDS_GREY_900)     # grey-900, never pure black — TDS's own rule
-SUBTLE = css_color(TDS_GREY_700)  # body text that is not a heading and not a side note
-MUTED = css_color(CALM)           # grey-500
-CARD = '#ffffff'                  # a card floats on BG; anything inset uses SUNKEN
-SUNKEN = css_color(TDS_GREY_100)  # fill-secondary: the ground a text field rests on
-BG = css_color(TDS_GREY_50)
-LINE = css_color(TDS_GREY_200)    # the one hairline TDS declares
-HAIR = css_color(TDS_GREY_150)    # the lighter rule inside a card, where LINE reads heavy
-BRAND = css_color(LINK)
-BRAND_SOFT = css_color(TDS_BLUE_50)
-OK = css_color(TDS_GREEN_500)
+# A colour on a page is a token, never a hex: the theme decides what the token is, on
+# the client, and the server never hears which theme that is. These are style.py's
+# roles named once; theme.py holds what each resolves to in 밝게 and 어둡게.
+ROLE_TOKENS = {URGENT: 'urgent', SOON: 'soon', LINK: 'brand', CALM: 'muted',
+               NEUTRAL: 'subtle', TDS_GREEN_500: 'ok', TDS_GREY_900: 'ink',
+               TDS_GREY_100: 'sunken', TDS_GREY_50: 'bg', TDS_GREY_200: 'line',
+               TDS_GREY_150: 'hair', TDS_BLUE_50: 'brand-soft', TDS_BLUE_300: 'trend-1',
+               TDS_BLUE_600: 'trend-3'}
+
+
+def css_color(value):
+    """A style.py colour as the page should name it: its token, or the hex if it has none.
+
+    Named like style.css_color on purpose — every call in this file already said what
+    it meant, and that meaning is the role, not the light theme's hex for it.
+    """
+    token = ROLE_TOKENS.get(value)
+    return var(token) if token else hex_color(value)
+
+
+SERIES = var('brand')         # one hue: every count bar measures the same thing
+INK = var('ink')              # grey-900, never pure black — TDS's own rule
+SUBTLE = var('subtle')        # body text that is not a heading and not a side note
+MUTED = var('muted')          # grey-500
+CARD = var('card')            # a card floats on BG; anything inset uses SUNKEN
+SUNKEN = var('sunken')        # fill-secondary: the ground a text field rests on
+BG = var('bg')
+LINE = var('line')            # the one hairline TDS declares
+HAIR = var('hair')            # the lighter rule inside a card, where LINE reads heavy
+BRAND = var('brand')
+BRAND_SOFT = var('brand-soft')
+OK = var('ok')
 # A status palette, not a categorical one: every bar is labelled, and 보통·낮음 are
 # grey on purpose so 긴급·높음 are the only two colours competing for attention.
 STATUS = {'긴급': css_color(URGENT), '높음': css_color(SOON),
@@ -275,8 +295,8 @@ TREND_LABELS = (('collected', '수집'), ('analyzed', '분석'), ('exported', '�
 # 못하고 — 화면에서 그것은 '분석'이 거의 검정 실선이라는 뜻이다 — 분석과 반영 사이가
 # 일반 시야 ΔE 14.9 로 15 바닥 밑이었다. 지금 값은 ordinal 검사(단조 L · 인접 ΔL ≥ 0.06
 # · 옅은 끝 대비 ≥ 2:1 · 한 색조)를 전부 통과하고, TrendRampTests 가 그 넷을 들고 있다.
-TREND_TONES = {'collected': css_color(TDS_BLUE_300), 'analyzed': css_color(LINK),
-               'exported': css_color(TDS_BLUE_600)}
+TREND_TONES = {'collected': var('trend-1'), 'analyzed': var('trend-2'),
+               'exported': var('trend-3')}
 # 한 색조이므로 면이 겹치면 정보가 아니라 그냥 짙어진다 — 셋 다 0.08 이던 값으로는 아래쪽
 # 절반이 고르게 파란 덩어리가 되어, 파스텔로 고른 색이 파스텔로 보이지 않았다. 옅은 단계가
 # 면을 들고 짙은 단계는 물러나므로, 쌓인 자리에서도 물기가 남고 선이 그 위로 읽힌다.
@@ -299,7 +319,7 @@ def moved_to(state):
 # in red — the 분석 실패 card is already red, and amber now belongs to 분석 중, which is
 # the one state in this column that is happening right now.
 STATE_TONES = {HANDLED: OK, PROGRESS: css_color(LINK),
-               '미처리': '#52525b', '분석 대기': css_color(CALM),
+               '미처리': SUBTLE, '분석 대기': css_color(CALM),
                # 건너뜀은 곁줄의 회색이다. 실패의 빨강도, 대기의 색도 아니어야 한다 —
                # 아무 일도 일어나지 않았고 그것이 의도한 바라는 뜻이라서.
                SKIPPED: css_color(CALM),
@@ -314,12 +334,12 @@ LANE_TONES = {'': css_color(CALM), PROGRESS: css_color(LINK), HANDLED: OK}
 # note then shouts equally, which is the same arithmetic as accenting all four
 # 분석 결과 blocks. Colour is the whole of a memo's structure — there is no title, no
 # date field, no state — so it has to stay a quiet signal rather than an alarm.
-NOTE_COLORS = (('yellow', '노랑', '#fdf3d0', '#e8d49a'),
-               ('pink', '분홍', '#fce4ea', '#efb9c8'),
-               ('green', '초록', '#e2f3e8', '#a8d7bb'),
-               ('blue', '파랑', '#e2eefc', '#a9c9f2'),
-               ('purple', '보라', '#ece6fb', '#c3b4ef'),
-               ('gray', '회색', '#eef0f3', '#cdd0d6'))
+# The grounds themselves are theme.NOTE_PAPER's, a pair per theme: a pastel card under
+# the dark theme's light text is the one thing on that page nobody can read.
+NOTE_COLORS = tuple((key, name, var(f'note-{key}'), var(f'note-{key}-edge'))
+                    for key, name in (('yellow', '노랑'), ('pink', '분홍'), ('green', '초록'),
+                                      ('blue', '파랑'), ('purple', '보라'),
+                                      ('gray', '회색')))
 DEFAULT_NOTE_COLOR = NOTE_COLORS[0][0]
 # The 메모 화면's three segments. 'mail' is the one that earns the page: a memo that
 # belongs to a mail is the thing 할 일 cannot hold.
@@ -424,7 +444,7 @@ def rail_css(scope):
 {scope} .ma-side__item::after {{
   content:attr(data-name); position:absolute; left:calc(100% + 8px); top:50%;
   transform:translateY(-50%); z-index:40; pointer-events:none; opacity:0;
-  background:var(--ink); color:#fff; border-radius:var(--r-s); padding:4px 9px;
+  background:var(--inverse); color:#fff; border-radius:var(--r-s); padding:4px 9px;
   font-size:var(--fs-cap); font-weight:600; white-space:nowrap; box-shadow:var(--shadow-1);
   transition:opacity var(--dur-fast) var(--ease);
 }}
@@ -449,15 +469,11 @@ THEME = f'''
   font-display:swap;
   src:url('/vendor/pretendard/{FONT_FILE}') format('woff2-variations');
 }}
+{theme_css()}
 :root {{
-  /* Colour comes from style.py and nowhere else, so the workbook and the pages
-     cannot drift apart. The values there are TDS's OKLCH palette carried across to
-     sRGB; toss_design.md is what they answer to. */
-  --ink:{INK}; --subtle:{SUBTLE}; --muted:{MUTED};
-  --bg:{BG}; --card:{CARD}; --sunken:{SUNKEN};
-  --line:{LINE}; --hair:{HAIR};
-  --brand:{BRAND}; --brand-soft:{BRAND_SOFT};
-  --urgent:{css_color(URGENT)}; --soon:{css_color(SOON)}; --ok:{OK};
+  /* Colour is in the blocks above, from theme.py: light is style.py's TDS palette, so
+     the workbook and the light pages cannot drift apart, and 어둡게 and the 포인트 색
+     are the screens' alone. Everything below is the same in every theme. */
   /* Radius is TDS's own nine-step ladder. It was five steps of our own invention
      (6·8·10·12) and the reason it is nine now is not that nine is better than
      five: it is that the ladder is no longer ours to choose. A step still has to
@@ -480,10 +496,7 @@ THEME = f'''
   --ic-s:16px; --ic-m:20px; --ic-l:24px;
   /* Four shadows, all navy-900 at a low alpha, and flat is the default: a shadow
      appears on a floating surface and nowhere else. */
-  --shadow-1:0 1px 2px rgba(1,10,37,.04), 0 1px 1px rgba(1,10,37,.04);
-  --shadow-2:0 4px 12px rgba(1,10,37,.06), 0 1px 2px rgba(1,10,37,.04);
-  --shadow-3:0 12px 32px rgba(1,10,37,.10), 0 2px 6px rgba(1,10,37,.06);
-  --shadow-toast:0 8px 24px rgba(1,10,37,.16);
+  /* (the four --shadow-* rungs are theme.py's: they differ by theme) */
   /* Three lengths and two curves, which is the whole motion budget — and the one
      part of TDS this file had already arrived at on its own. --ease-out is the
      snappier one, for a surface arriving from off-screen. Nothing bounces, nothing
@@ -499,6 +512,20 @@ THEME = f'''
      keeps its label has stopped looking like the button it still is. */
   --press:rgba(0,0,0,.26); --disabled:.30;
 }}
+/* Quasar's dark mode is switched on by THEME_BOOT for its own menus, fields and
+   dialogs; what it would paint by itself (white text, near-black cards) is pointed back at
+   the tokens here, which is what keeps one dark theme rather than two. */
+html.ma-dark body.body--dark {{ color:var(--ink); background:var(--bg); }}
+html.ma-dark .q-menu, html.ma-dark .q-card, html.ma-dark .q-date,
+html.ma-dark .q-table__card, html.ma-dark .q-dialog__inner > div {{
+  background:var(--card); color:var(--ink);
+}}
+html.ma-dark .q-field__native, html.ma-dark .q-field__input,
+html.ma-dark .q-field__prefix, html.ma-dark .q-field__suffix,
+html.ma-dark .q-select__dropdown-icon {{ color:var(--ink); }}
+html.ma-dark .q-field__label, html.ma-dark .q-field__marginal {{ color:var(--muted); }}
+html.ma-dark .q-item {{ color:var(--ink); }}
+html.ma-dark .q-separator {{ background:var(--line); }}
 body {{
   font-family:{FONT_STACK};
   background:var(--bg); color:var(--ink);
@@ -653,7 +680,7 @@ body {{
 .ma-main {{ flex:1; min-width:0; }}
 .ma-bar {{
   position:sticky; top:0; z-index:20;
-  background:rgba(255,255,255,.86); backdrop-filter:blur(10px);
+  background:color-mix(in srgb, var(--card) 86%, transparent); backdrop-filter:blur(10px);
   border-bottom:1px solid var(--line);
 }}
 .ma-bar__inner {{
@@ -675,7 +702,7 @@ body {{
   background:var(--brand-soft); color:var(--brand);
   transition:background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }}
-.ma-pill:hover {{ background:#dce7fb; }}
+.ma-pill:hover {{ background:var(--brand-line); }}
 .ma-pill .q-icon {{ font-size:var(--ic-m); }}
 .ma-page {{ max-width:1240px; margin:0 auto; padding:20px 20px 56px; }}
 .ma-lede {{ color:var(--muted); font-size:var(--fs-b3); line-height:1.6; margin-bottom:14px; }}
@@ -722,7 +749,7 @@ body {{
   position:absolute; top:0; left:0; right:0; height:14px; z-index:2;
   display:grid; place-items:center; cursor:grab; opacity:0;
   border-radius:var(--r-xl) var(--r-xl) 0 0;
-  background:linear-gradient(var(--sunken), rgba(238,241,244,0));
+  background:linear-gradient(var(--sunken), transparent);
   transition:opacity var(--dur-fast) var(--ease);
 }}
 .ma-slot:hover > .ma-slot__grip {{ opacity:1; }}
@@ -811,7 +838,7 @@ body {{
 }}
 a.ma-kpi:hover {{
   box-shadow:var(--shadow-2); transform:translateY(-1px);
-  border-color:#d7d8dc;
+  border-color:var(--line-strong);
 }}
 .ma-kpi__icon {{
   display:grid; place-items:center; width:34px; height:34px; border-radius:var(--r-m);
@@ -834,7 +861,7 @@ a.ma-kpi:hover {{
 }}
 a.ma-sender:hover {{
   box-shadow:var(--shadow-2); transform:translateY(-1px);
-  border-color:#d7d8dc;
+  border-color:var(--line-strong);
 }}
 .ma-sender__name {{
   display:block; font-size:var(--fs-b2); font-weight:650; color:var(--ink);
@@ -900,7 +927,7 @@ a.ma-sender:hover {{
 }}
 .ma-brief__line::before {{
   content:''; flex:none; width:4px; height:4px; border-radius:50%;
-  background:#c6c8ce; transform:translateY(-3px);
+  background:var(--thumb-hover); transform:translateY(-3px);
 }}
 .ma-brief__watch {{
   display:flex; gap:7px; flex-wrap:wrap; align-items:center;
@@ -926,7 +953,7 @@ a.ma-sender:hover {{
    뜨는 순간은 대개 읽던 것이 화면에 그대로 있는 순간이라 그 색덩어리가 목록보다 크다.
    표면은 hover 카드·차트 tooltip과 같은 먹색으로 두고, 결과는 아이콘 하나가 말한다. */
 .ma-toast {{
-  background:var(--ink) !important; color:#fff;
+  background:var(--inverse) !important; color:#fff;
   border-radius:var(--r-l) !important;
   font-family:{FONT_STACK}; font-size:var(--fs-b2); line-height:1.4;
   box-shadow:var(--shadow-toast) !important;
@@ -940,7 +967,7 @@ a.ma-sender:hover {{
 .ma-toast .q-btn {{ color:#93b8ff !important; font-weight:600; }}
 
 .q-tooltip.ma-hint {{
-  background:var(--ink); color:#fff; border-radius:var(--r-m); padding:9px 11px;
+  background:var(--inverse); color:#fff; border-radius:var(--r-m); padding:9px 11px;
   max-width:360px; font-size:var(--fs-cap); line-height:1.6; letter-spacing:-.005em;
   box-shadow:var(--shadow-2); font-family:{FONT_STACK};
 }}
@@ -959,7 +986,7 @@ a.ma-sender:hover {{
 }}
 .ma-scroll {{ overflow-y:auto; }}
 .ma-scroll::-webkit-scrollbar {{ width:9px; height:9px; }}
-.ma-scroll::-webkit-scrollbar-thumb {{ background:#d9dade; border-radius:var(--r-full); }}
+.ma-scroll::-webkit-scrollbar-thumb {{ background:var(--thumb); border-radius:var(--r-full); }}
 .ma-scroll::-webkit-scrollbar-track {{ background:transparent; }}
 .ma-log {{ font-size:var(--fs-cap); line-height:1.85; color:var(--subtle); }}
 
@@ -985,7 +1012,7 @@ a.ma-sender:hover {{
   cursor:pointer; user-select:none; white-space:nowrap;
   transition:background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }}
-.ma-table thead tr th.ma-th:hover {{ color:var(--ink); background:#eef0f3; }}
+.ma-table thead tr th.ma-th:hover {{ color:var(--ink); background:var(--hover); }}
 .ma-table thead tr th.ma-th.is-live {{ color:var(--brand); }}
 .ma-th__arrow {{
   font-size:var(--fs-b2); margin-left:3px; vertical-align:-2px; opacity:0;
@@ -1021,10 +1048,10 @@ a.ma-sender:hover {{
 .ma-select .q-field__native {{ font-size:var(--fs-b3); color:var(--ink); font-weight:600; }}
 .ma-alert {{
   display:flex; gap:7px; align-items:flex-start; border-radius:var(--r-m); padding:9px 11px;
-  color:var(--urgent); background:rgba(192,0,0,.06); border:1px solid rgba(192,0,0,.14);
+  color:var(--urgent); background:color-mix(in srgb, var(--urgent) 6%, transparent); border:1px solid color-mix(in srgb, var(--urgent) 14%, transparent);
 }}
 .ma-alert--warn {{
-  color:var(--soon); background:rgba(208,112,0,.07); border-color:rgba(208,112,0,.16);
+  color:var(--soon); background:color-mix(in srgb, var(--soon) 7%, transparent); border-color:color-mix(in srgb, var(--soon) 16%, transparent);
 }}
 /* 분석 결과: one block per part, so 요약 and 다음 행동 are two things and not a
    wall. The left rule is the accent, and only the parts a reader has to act on get
@@ -1115,7 +1142,7 @@ a.ma-sender:hover {{
   transition:box-shadow var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease),
              opacity var(--dur-base) var(--ease);
 }}
-.ma-note:hover {{ box-shadow:var(--shadow-1); border-color:#d7d8dc; }}
+.ma-note:hover {{ box-shadow:var(--shadow-1); border-color:var(--line-strong); }}
 .ma-note:active {{ cursor:grabbing; }}
 .ma-note__foot {{
   display:flex; align-items:center; gap:2px; margin-top:6px;
@@ -1170,12 +1197,12 @@ a.ma-sender:hover {{
   color:var(--ink); font-size:var(--fs-b3); line-height:1.7; padding:0; min-height:0;
   overflow-wrap:anywhere;
 }}
-.ma-memo .q-field__native::placeholder {{ color:rgba(24,24,27,.38); }}
+.ma-memo .q-field__native::placeholder {{ color:color-mix(in srgb, var(--ink) 38%, transparent); }}
 .ma-memo__foot {{
   display:flex; align-items:center; gap:3px; min-height:26px;
-  margin-top:5px; padding-top:5px; border-top:1px solid rgba(24,24,27,.07);
+  margin-top:5px; padding-top:5px; border-top:1px solid color-mix(in srgb, var(--ink) 7%, transparent);
 }}
-.ma-memo__when {{ font-size:var(--fs-caps); color:rgba(24,24,27,.46); flex:none; }}
+.ma-memo__when {{ font-size:var(--fs-caps); color:color-mix(in srgb, var(--ink) 46%, transparent); flex:none; }}
 /* Revealed on hover, like the kanban card's grip: six swatches and two buttons on
    every card at rest would be more chrome than memo. focus-within keeps them up for
    a keyboard, which never hovers anything. */
@@ -1187,19 +1214,22 @@ a.ma-sender:hover {{
 .ma-memo__pal {{ display:flex; align-items:center; gap:3px; margin-right:3px; }}
 .ma-sw {{
   width:15px; height:15px; border-radius:50%; padding:0; cursor:pointer;
-  border:1px solid rgba(24,24,27,.16);
+  border:1px solid color-mix(in srgb, var(--ink) 16%, transparent);
 }}
-.ma-sw.is-live {{ box-shadow:0 0 0 1.5px #fff, 0 0 0 3px var(--ink); }}
+.ma-sw.is-live {{ box-shadow:0 0 0 1.5px var(--card), 0 0 0 3px var(--ink); }}
+/* 설정's 포인트 색: the memo swatch, a size up, because here it is the whole control. */
+.ma-tints {{ display:flex; align-items:center; gap:10px; }}
+.ma-sw--tint {{ width:22px; height:22px; border:0; }}
 /* The mail a memo belongs to — the one thing 할 일 cannot hold, so it is the one
    thing on the card besides the text itself. */
 .ma-memo__link {{
   display:inline-flex; align-items:center; gap:5px; max-width:100%;
-  background:rgba(255,255,255,.62); border:1px solid rgba(24,24,27,.08);
+  background:color-mix(in srgb, var(--card) 62%, transparent); border:1px solid color-mix(in srgb, var(--ink) 8%, transparent);
   border-radius:var(--r-full); padding:2px 9px 2px 7px; margin-top:7px;
   font-size:var(--fs-caps); color:var(--subtle); text-decoration:none; cursor:pointer;
   transition:background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }}
-.ma-memo__link:hover {{ background:#fff; color:var(--ink); }}
+.ma-memo__link:hover {{ background:var(--card); color:var(--ink); }}
 .ma-memo__link .q-icon {{ font-size:var(--ic-m); flex:none; opacity:.7; }}
 .ma-memo__link span {{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .ma-wall__head {{
@@ -1264,7 +1294,7 @@ a.ma-sender:hover {{
   min-height:0; overflow-wrap:anywhere;
 }}
 .ma-chat .q-message-sent .q-message-text {{
-  background:var(--brand-soft); border-color:#d8e3fb;
+  background:var(--brand-soft); border-color:var(--brand-line);
 }}
 /* The tail is drawn from the bubble's own colour and misses the border we added. */
 .ma-chat .q-message-text:last-child:before {{ display:none; }}
@@ -1315,7 +1345,7 @@ a.ma-sender:hover {{
   transition:background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }}
 .ma-room:hover {{ background:var(--sunken); }}
-.ma-room.is-open {{ background:var(--brand-soft); border-color:#d8e3fb; }}
+.ma-room.is-open {{ background:var(--brand-soft); border-color:var(--brand-line); }}
 .ma-room__top {{ display:flex; align-items:center; gap:6px; min-width:0; }}
 .ma-room__icon {{ font-size:var(--fs-b2); color:var(--muted); flex:none; }}
 .ma-room.is-open .ma-room__icon {{ color:var(--brand); }}
@@ -1339,11 +1369,11 @@ a.ma-sender:hover {{
 .ma-chat li::marker {{ color:var(--muted); }}
 .ma-chat .ma-md__h {{ font-weight:700; margin:2px 0 4px; }}
 .ma-chat code {{
-  background:rgba(24,24,27,.06); border-radius:var(--r-xs); padding:0 4px;
+  background:color-mix(in srgb, var(--ink) 6%, transparent); border-radius:var(--r-xs); padding:0 4px;
   font-size:var(--fs-cap); font-family:{MONO};
 }}
 .ma-chat pre {{
-  background:rgba(24,24,27,.055); border-radius:var(--r-s); padding:8px 10px;
+  background:color-mix(in srgb, var(--ink) 5.5%, transparent); border-radius:var(--r-s); padding:8px 10px;
   margin:0 0 6px; overflow-x:auto; font-size:var(--fs-cap); line-height:1.6;
   font-family:{MONO};
 }}
@@ -1372,7 +1402,7 @@ a.ma-sender:hover {{
    the calendar and a hover on a bar are recognisably the same gesture. */
 .ma-tip {{
   position:fixed; z-index:9999; left:0; top:0; max-width:320px; pointer-events:none;
-  background:var(--ink); color:#fff; border-radius:var(--r-m); padding:9px 11px;
+  background:var(--inverse); color:#fff; border-radius:var(--r-m); padding:9px 11px;
   font-size:var(--fs-cap); line-height:1.6; letter-spacing:-.005em;
   box-shadow:var(--shadow-2);
   opacity:0; transform:translateY(3px);
@@ -1404,7 +1434,7 @@ a.ma-sender:hover {{
 .fc .fc-button:hover {{ background:{SUNKEN}; color:{INK}; border-color:{LINE}; }}
 .fc .fc-button-primary:not(:disabled).fc-button-active,
 .fc .fc-button-primary:not(:disabled):active {{
-  background:{BRAND_SOFT}; border-color:#d6e3fb; color:{BRAND}; box-shadow:none;
+  background:{BRAND_SOFT}; border-color:var(--brand-line); color:{BRAND}; box-shadow:none;
 }}
 .fc .fc-button-primary:focus {{ box-shadow:none; }}
 .fc .fc-button:disabled {{
@@ -1494,7 +1524,7 @@ a.ma-sender:hover {{
 }}
 .ma-ask__cta:before {{
   content:''; position:absolute; left:0; right:0; bottom:100%; height:28px;
-  background:linear-gradient(to top, var(--card), rgba(255,255,255,0));
+  background:linear-gradient(to top, var(--card), transparent);
   pointer-events:none;
 }}
 .ma-ask__cta .q-btn {{
@@ -1749,10 +1779,12 @@ def chart_base(left=8, right=16, top=16, bottom=8):
     return {'grid': {'left': left, 'right': right, 'top': top, 'bottom': bottom,
                      'containLabel': True},
             'textStyle': {'fontFamily': CHART_FONT},
-            'tooltip': {'trigger': 'axis', 'backgroundColor': INK, 'borderWidth': 0,
+            'tooltip': {'trigger': 'axis', 'backgroundColor': var('inverse'),
+                        'borderWidth': 0,
                         'textStyle': {'color': '#fff', 'fontSize': 12},
+                        # Grey at a low alpha reads on either theme's card.
                         'axisPointer': {'type': 'shadow',
-                                        'shadowStyle': {'color': 'rgba(24,24,27,0.04)'}}},
+                                        'shadowStyle': {'color': 'rgba(128,136,148,0.10)'}}},
             'animationDuration': 420}
 
 
@@ -3388,6 +3420,68 @@ def body_panel(text):
                                     'overflow-wrap:anywhere')
 
 
+def theme_script(key, value):
+    """The call that writes one theme choice. Pure: both values go through json."""
+    return f'maSetTheme({json.dumps(key)}, {json.dumps(value)})'
+
+
+def theme_card():
+    """밝기와 포인트 색. Written to this browser's storage; the server never learns it.
+
+    The choice is applied by THEME_BOOT on every page and by maSetTheme() here at once,
+    so the card needs no 저장 — it is the sidebar's fold, not a form field.
+    """
+    from nicegui import ui
+    held = {'syncing': False}
+    with card('화면', 'palette'):
+        ui.label('밝기와 포인트 색을 골라요. 누르는 즉시 바뀌고, 이 창에 기억돼요.') \
+            .classes('ma-lede').style('margin-bottom:10px')
+
+        def pick_mode(event):
+            if not held['syncing'] and event.value:
+                ui.run_javascript(theme_script(THEME_KEY, event.value))
+
+        mode = ui.toggle(dict(MODES), value=None, on_change=pick_mode) \
+            .props('no-caps dense unelevated toggle-color=primary').classes('ma-seg')
+        swatches = {}
+
+        def mark(chosen):
+            for key, swatch in swatches.items():
+                swatch.classes(add='is-live') if key == chosen \
+                    else swatch.classes(remove='is-live')
+
+        def pick_accent(key):
+            mark(key)
+            ui.run_javascript(theme_script(ACCENT_KEY, key))
+
+        with ui.element('div').classes('ma-row') \
+                .style('margin-top:12px;gap:10px;align-items:center'):
+            ui.label('포인트 색').classes('ma-meta__item').style('min-width:64px')
+            with ui.element('div').classes('ma-tints'):
+                for key, (name, light, _) in ACCENTS.items():
+                    # The light brand is what the swatch shows: it is a sample of the
+                    # colour's name, not of how it looks on whichever theme is on now.
+                    swatch = ui.element('button').classes('ma-sw ma-sw--tint') \
+                        .style(f"background:{light['brand']}").tooltip(name)
+                    swatch.on('click', lambda _, k=key: pick_accent(k))
+                    swatches[key] = swatch
+
+        async def sync():
+            try:
+                saved = await ui.run_javascript(
+                    f'[localStorage.getItem({json.dumps(THEME_KEY)}),'
+                    f' localStorage.getItem({json.dumps(ACCENT_KEY)})]')
+            except Exception:
+                saved = None
+            saved = saved if isinstance(saved, list) and len(saved) == 2 else [None, None]
+            held['syncing'] = True
+            mode.set_value(saved[0] if saved[0] in dict(MODES) else DEFAULT_MODE)
+            held['syncing'] = False
+            mark(saved[1] if saved[1] in ACCENTS else DEFAULT_ACCENT)
+
+        ui.timer(0.1, sync, once=True)
+
+
 def card(title=None, icon=None, flush=False, note=''):
     """The one surface everything sits on. Returns the element, so callers can `with` it.
 
@@ -3655,14 +3749,19 @@ def hint(tip, why=''):
             ui.label('브리핑이 고른 이유: ' + why).classes('ma-hint__why')
 
 
+def wash(color, percent):
+    """`color` at `percent` opacity. color-mix, because a token has no hex to append to."""
+    return f'color-mix(in srgb, {color} {percent}%, transparent)'
+
+
 def soft_of(color):
     """The 10% wash a tag sits on, from the tag's own colour."""
-    return f'{color}1a'
+    return wash(color, 10)
 
 
 def tag_style(color):
     """Text in the tone, the same tone at 10% behind it. One rule, so tags match."""
-    return f'color:{color};background:{color}1a'
+    return f'color:{color};background:{soft_of(color)}'
 
 
 def tag_cell(tones, default=SUBTLE, failure=None):
@@ -3737,7 +3836,7 @@ def header_cell(key, sort, desc):
 def chart(option, height=200, cap=None):
     """Every chart is an echart; the bundle carries its JavaScript on purpose."""
     from nicegui import ui
-    return ui.echart(option).style(f'height:{height}px;width:100%'
+    return ui.echart(chart_colors(option)).style(f'height:{height}px;width:100%'
                                    + (f';max-width:{cap}px' if cap else ''))
 
 
@@ -3990,7 +4089,7 @@ def cards(data, token):
             box.classes('ma-kpi')
             with box:
                 with ui.element('div').classes('ma-kpi__icon') \
-                        .style(f'background:{tone}1a;color:{tone}' if tone else ''):
+                        .style(f'background:{soft_of(tone)};color:{tone}' if tone else ''):
                     ui.icon(card_icon(name))
                 with ui.element('div').style('min-width:0'):
                     ui.label(name).classes('ma-kpi__label')
@@ -4405,7 +4504,7 @@ def memo_paper(view):
     """
     from nicegui import ui
     return ui.element('div').classes('ma-memo ma-in').style(
-        f"background:{view['ground']};border-color:{view['edge']}55;"
+        f"background:{view['ground']};border-color:{wash(view['edge'], 33)};"
         f"border-left-color:{view['edge']}")
 
 
@@ -4638,10 +4737,11 @@ def shell(current, token, chrome=None, watch=None, usage=None):
         # Quasar's own palette otherwise ships a blue that is not this app's blue,
         # and every button, toggle and spinner would wear it.
         ui.colors(primary=BRAND, secondary=SUBTLE, positive=OK, negative=css_color(URGENT),
-                  warning=css_color(SOON))
+                  warning=css_color(SOON), dark=CARD, dark_page=BG)
         ui.add_head_html(THEME)
         # Before the app mounts, so a sidebar left collapsed does not open and shut.
         ui.add_head_html(RAIL_BOOT)
+        ui.add_head_html(THEME_BOOT)
         latest = chrome() if chrome is not None else {}
         marks = {}
 
@@ -4830,6 +4930,7 @@ def shell(current, token, chrome=None, watch=None, usage=None):
 def refused():
     from nicegui import ui
     ui.add_head_html(THEME)
+    ui.add_head_html(THEME_BOOT)
     with ui.element('div').classes('ma-page'):
         with card():
             ui.label('이 주소로는 열 수 없어요. 메일 도우미가 띄운 창에서 다시 열어 주세요.') \
@@ -5926,7 +6027,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     # Update in place rather than rebuild: a refreshable would drop the
                     # canvas and replay the entry animation every five seconds.
                     element.options.clear()
-                    element.options.update(option)
+                    element.options.update(chart_colors(option))
                     element.update()
 
             def pick(days):
@@ -7286,7 +7387,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
             store(directory).set_note_color(ident, key)
             bump()
             ground, edge = note_tone(key)
-            paper.style(f'background:{ground};border-color:{edge}55;'
+            paper.style(f'background:{ground};border-color:{wash(edge, 33)};'
                         f'border-left-color:{edge}')
             for name, swatch in swatches.items():
                 swatch.classes(add='is-live') if name == key \
@@ -7355,9 +7456,12 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     with ui.element('div').classes('ma-memo__acts'):
                         swatches = {}
                         with ui.element('div').classes('ma-memo__pal'):
-                            for key, name, ground, _ in NOTE_COLORS:
+                            for key, name, ground, edge in NOTE_COLORS:
+                                # The edge as the rim: in the dark the grounds are all
+                                # near-black, and the hue is what tells them apart.
                                 swatch = ui.element('button').classes('ma-sw') \
-                                    .style(f'background:{ground}').tooltip(name)
+                                    .style(f'background:{ground};border-color:{edge}') \
+                                    .tooltip(name)
                                 swatch.on('click', lambda _, i=ident, k=key, p=paper,
                                           s=swatches: recolor(i, k, p, s))
                                 swatches[key] = swatch
@@ -7878,7 +7982,7 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
                     with tiles:
                         with ui.element('div').classes('ma-kpi'):
                             with ui.element('div').classes('ma-kpi__icon') \
-                                    .style(f'background:{tone}1a;color:{tone}'):
+                                    .style(f'background:{soft_of(tone)};color:{tone}'):
                                 ui.icon('payments')
                             with ui.element('div').style('min-width:0'):
                                 ui.label(f'{kind} · {currency}').classes('ma-kpi__label')
@@ -8837,6 +8941,8 @@ def build(directory, config, token, hub=None, services=None, config_path=None,
 
                 with card('업데이트', 'system_update_alt'):
                     update_panel()
+
+                theme_card()
 
                 with card('이 컴퓨터', 'computer'):
                     for label, value in (('버전', __version__), ('데이터 폴더', str(directory)),

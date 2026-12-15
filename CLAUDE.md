@@ -17,7 +17,7 @@ that break silently if you don't know them.
 ## Commands
 
 ```bash
-python -m unittest discover -s tests -v    # from the repo root; 1003 tests, all platforms
+python -m unittest discover -s tests -v    # from the repo root; 1023 tests, all platforms
 ```
 
 ```powershell
@@ -334,7 +334,32 @@ radius is really its own height — bar fills, drop indicators, scrollbar thumbs
 rather than interaction. A test fails on any `border-radius`, `font-size`, `box-shadow` or
 `transition` in `THEME` that carries its own number.
 
-**Colour still comes from `style.py`, and that is what keeps the workbook in step.** The
+**A page names a colour as a token, never as a hex, and the theme is the browser's.**
+밝게·어둡게 and four 포인트 색 are classes on `<html>` (`ma-dark`, `data-accent`) that
+`theme.THEME_BOOT` sets from localStorage in the head — the sidebar fold's rule, and for its
+reason: the server has nothing to do with how dark somebody likes a window, and a class set
+before Vue mounts is what stops a dark page flashing white. So every colour constant in
+`webui.py` (`INK`, `BRAND`, `STATUS`, `TREND_TONES`, `NOTE_COLORS`…) is a `var(--…)` string,
+and `webui.css_color()` is a wrapper that turns a style.py role into its token
+(`ROLE_TOKENS`) — calling `style.css_color` there would freeze that spot in the light theme.
+`theme.py` holds every value: `LIGHT` is style.py's palette verbatim (a test holds light blue
+to it, so nobody who never opens 화면 sees a pixel move), `DARK`, `ACCENTS`, `NOTE_PAPER` and
+the shadows, and `palette()`/`resolve()` answer any token for any theme, which is how tests
+measure contrast. Four places cannot take a token and each has its answer. **A canvas**:
+ECharts paints `var(--x)` as nothing, so `chart()` and the 대시보드's in-place repaint pass the
+option through `chart_colors()`, which turns each token into nicegui's dynamic `:key` →
+`maPaint('var(--x)')`, resolved in the browser on every setOption — option builders stay
+pure and keep returning tokens. **An alpha**: `'{color}1a'` cannot append to a token, so
+washes are `wash()` → `color-mix(in srgb, … N%, transparent)`. **Quasar's own surfaces**:
+`Quasar.Dark.set()` is called once the app exists, `ui.colors(dark=CARD, dark_page=BG)` and
+the `html.ma-dark .q-*` rules point its near-black cards and white text back at the tokens.
+**The toast and tooltips** stand on `--inverse`, never `--ink` — ink is the light colour in the
+dark theme. Status hues (`urgent`/`soon`/`ok`) are lifted in the dark rather than reused,
+because TDS green-500 is 1.6:1 on a dark card, and they never follow the accent: they mean
+something. `test_theme.py` fails on a `var(--x)` no theme defines and on a hex left in a THEME
+rule. The workbook and the tkinter fallback never see any of this.
+
+**Light colour still comes from `style.py`, and that is what keeps the workbook in step.** The
 TDS palette is carried across to sRGB there, once, with the OKLCH it came from written
 beside each value; `css_color()` is how a screen reads it. `DASH_*` deliberately does not
 follow — those are the dark 대시보드 sheet's, and TDS green-500 is a deep green that would
